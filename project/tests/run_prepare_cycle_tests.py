@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Linux integration tests: real ZIPs, builder and OpenSSL signatures."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
@@ -166,6 +167,30 @@ class CycleTests(unittest.TestCase):
         before = (self.cycle / 'artifact_manifest.json').read_bytes()
         with self.assertRaises(ValueError): self.prepare()
         self.assertEqual(before, (self.cycle / 'artifact_manifest.json').read_bytes())
+
+    def test_signed_new_contract_cannot_activate(self):
+        self.prepare()
+        manifest = self.cycle / 'artifact_manifest.json'
+        signature = self.cycle / 'artifact_manifest.sig'
+        marker = self.cycle / '.opg-prepared'
+        before = [(path, path.read_bytes()) for path in
+                  (self.conf / 'active_cycle', self.conf / 'patchGD_guard.conf')]
+        # Deliberately valid synthetic signature/marker: rejection must be policy,
+        # not an incidental bad-signature failure.
+        data = json.loads(manifest.read_text())
+        data['schema_version'] = 2
+        data['patch_mode'] = 'MRP'
+        manifest.chmod(0o600)
+        signature.chmod(0o600)
+        marker.chmod(0o600)
+        manifest.write_text(json.dumps(data))
+        m.run(['/usr/bin/openssl', 'dgst', '-sha256', '-sign', str(self.key),
+               '-out', str(signature), str(manifest)])
+        marker.write_text(m.sha(manifest) + '\n')
+        with self.assertRaisesRegex(ValueError, 'MRP activation is disabled'):
+            self.activate()
+        for path, contents in before:
+            self.assertEqual(path.read_bytes(), contents)
 
     def test_existing_partial(self):
         (self.cycle / 'opg_cycle.conf').write_text('existing')

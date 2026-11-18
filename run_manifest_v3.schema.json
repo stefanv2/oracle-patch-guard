@@ -1,0 +1,386 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://oracle-patch-guard.invalid/schema/run_manifest_v3.schema.json",
+  "title": "Offline MRP run manifest v3",
+  "$comment": "Contract only; never activation or approval. The Python validator additionally enforces cross-field ID/set bindings, timestamp equality and OPatch minimum. Original signed bytes must not be rewritten.",
+  "$defs": {
+    "patchId": {
+      "type": "string",
+      "pattern": "^[0-9]{6,10}$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "baseline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "db_ru_patch_id",
+        "ojvm_patch_id"
+      ],
+      "properties": {
+        "db_ru_patch_id": {
+          "$ref": "#/$defs/patchId"
+        },
+        "ojvm_patch_id": {
+          "$ref": "#/$defs/patchId"
+        }
+      }
+    },
+    "mrp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "patch_id",
+        "version",
+        "subpatch_ids"
+      ],
+      "properties": {
+        "patch_id": {
+          "$ref": "#/$defs/patchId"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^19\\.[0-9]+\\.0\\.0\\.[0-9]{6}$"
+        },
+        "subpatch_ids": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/patchId"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "sqlPatchSet": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "source",
+        "evidence_sha256",
+        "patch_ids"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "KNOWN"
+        },
+        "source": {
+          "const": "REVIEWED_METADATA"
+        },
+        "evidence_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "patch_ids": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/patchId"
+          }
+        }
+      }
+    },
+    "patchZip": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "patch_id",
+        "filename",
+        "size",
+        "sha256"
+      ],
+      "properties": {
+        "patch_id": {
+          "$ref": "#/$defs/patchId"
+        },
+        "filename": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,254}\\.zip$"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "content",
+        "sha256"
+      ],
+      "properties": {
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1048576
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "binaryPlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "inventory",
+        "already_present",
+        "to_apply",
+        "protected_baseline",
+        "expected_inventory_delta"
+      ],
+      "properties": {
+        "inventory": {
+          "$ref": "#/$defs/evidence"
+        },
+        "already_present": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/patchId"
+          }
+        },
+        "to_apply": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/patchId"
+          }
+        },
+        "protected_baseline": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/patchId"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "expected_inventory_delta": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "added",
+            "removed"
+          ],
+          "properties": {
+            "added": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/patchId"
+              }
+            },
+            "removed": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/patchId"
+              },
+              "maxItems": 0
+            }
+          }
+        }
+      }
+    },
+    "sqlObservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "hostname",
+        "oracle_home",
+        "observed_at",
+        "evidence"
+      ],
+      "properties": {
+        "kind": {
+          "const": "DATAPATCH_OBSERVATION"
+        },
+        "hostname": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$"
+        },
+        "oracle_home": {
+          "type": "string",
+          "pattern": "^/[A-Za-z0-9_./-]+$",
+          "not": {
+            "pattern": "(^|/)\\.\\.(/|$)"
+          }
+        },
+        "observed_at": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+          "format": "date-time"
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidence"
+        }
+      }
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "patch_mode",
+    "baseline",
+    "mrp",
+    "opatch_min_version",
+    "schema_version",
+    "run_id",
+    "hostname",
+    "target_oracle_home",
+    "month",
+    "created_at",
+    "created_epoch",
+    "binary_patch_ids",
+    "sql_patch_set",
+    "database_count",
+    "database_state_file",
+    "registry_components_file",
+    "assessed_opatch_version",
+    "tree_hash_format",
+    "artifact_manifest_sha256",
+    "artifact_signing_key_sha256",
+    "oratab_sha256",
+    "recovery_manifest_sha256",
+    "maintenance_window_manifest_sha256",
+    "approval_public_key_sha256",
+    "registry_components_before_sha256",
+    "database_state_before_sha256",
+    "mrp_tree_sha256",
+    "patch_metadata",
+    "binary_plan",
+    "sql_observation"
+  ],
+  "properties": {
+    "patch_mode": {
+      "type": "string",
+      "const": "MRP"
+    },
+    "baseline": {
+      "$ref": "#/$defs/baseline"
+    },
+    "mrp": {
+      "$ref": "#/$defs/mrp"
+    },
+    "opatch_min_version": {
+      "type": "string",
+      "pattern": "^[0-9]+(?:\\.[0-9]+){3,5}$"
+    },
+    "schema_version": {
+      "type": "integer",
+      "const": 3
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$"
+    },
+    "hostname": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$"
+    },
+    "target_oracle_home": {
+      "type": "string",
+      "pattern": "^/[A-Za-z0-9_./-]+$",
+      "not": {
+        "pattern": "(^|/)\\.\\.(/|$)"
+      }
+    },
+    "month": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9_-]{2,31}$"
+    },
+    "created_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+      "format": "date-time"
+    },
+    "created_epoch": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "binary_patch_ids": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/patchId"
+      },
+      "minItems": 1
+    },
+    "sql_patch_set": {
+      "$ref": "#/$defs/sqlPatchSet"
+    },
+    "database_count": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "database_state_file": {
+      "type": "string",
+      "const": "database_state_before.csv"
+    },
+    "registry_components_file": {
+      "type": "string",
+      "const": "registry_components_before.psv"
+    },
+    "assessed_opatch_version": {
+      "type": "string",
+      "pattern": "^[0-9]+(?:\\.[0-9]+){3,5}$"
+    },
+    "tree_hash_format": {
+      "type": "string",
+      "const": "OPG_TREE_HASH_V2"
+    },
+    "artifact_manifest_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "artifact_signing_key_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "oratab_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "recovery_manifest_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "maintenance_window_manifest_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "approval_public_key_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "registry_components_before_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "database_state_before_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "mrp_tree_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "patch_metadata": {
+      "$ref": "#/$defs/evidence"
+    },
+    "binary_plan": {
+      "$ref": "#/$defs/binaryPlan"
+    },
+    "sql_observation": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/sqlObservation"
+        }
+      ]
+    }
+  }
+}

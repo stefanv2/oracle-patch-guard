@@ -228,5 +228,32 @@ record 'actieve runtime-tree bevat geen foutieve gsub regex-escape' 0 "$active_e
 
 bash "$LIST" --help >/dev/null; record '--help is beschikbaar' 0 $?
 
+# Synthetic legacy-shaped runs must not evade the MRP/unknown-version gate.
+for variant in v3 unknown mode downgraded; do
+  run_id="MRP-CONTRACT-${variant}"
+  make_run "$run_id" db.example.com DB1 NOV2026 1795003200
+  python3 - "$APPROVALS/$run_id/patch_manifest.json" "$variant" <<'PY'
+import json, sys
+path, variant = sys.argv[1:]
+with open(path) as handle:
+    data = json.load(handle)
+if variant in ('v3', 'unknown'):
+    data['schema_version'] = 3 if variant == 'v3' else 99
+elif variant == 'mode':
+    data['patch_mode'] = 'MRP'
+else:
+    data['schema_version'] = 2
+    data['binary_patch_ids'] = ['12345678']
+with open(path, 'w') as handle:
+    json.dump(data, handle)
+PY
+  output=$(run_list --list)
+  printf '%s\n' "$output" | awk -v run="$run_id" '$6==run && $5=="UNKNOWN"{found=1}END{exit !found}'
+  record "unsupported contract ${variant} blijft UNKNOWN" 0 $?
+  output=$(run_list --pending --machine)
+  if printf '%s\n' "$output" | grep -Fq "$run_id"; then rc=1; else rc=0; fi
+  record "unsupported contract ${variant} wordt niet voor approval geselecteerd" 0 "$rc"
+done
+
 printf '\nSigner pending results: %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

@@ -313,6 +313,17 @@ def verify_completion(run_dir, run_id, manifest, expires, manifest_hash, approva
     return sid
 
 
+def require_legacy_run_contract(manifest):
+    # This gate does not approve anything; existing cryptographic checks follow.
+    # Legacy v1/v2 remain supported. Contract-only MRP must never reach selection.
+    if (type(manifest.get("schema_version")) is not int or
+            manifest["schema_version"] not in (1, 2) or
+            any(key in manifest for key in
+                ("patch_mode", "mrp", "baseline", "binary_patch_ids", "sql_patch_set",
+                 "opatch_min_version", "patch_metadata", "binary_plan", "sql_observation"))):
+        raise InvalidRun("unsupported run contract; MRP approval is disabled")
+
+
 def inspect_run(entry):
     run_id = entry.name
     result = {"host": "UNKNOWN", "sid": "UNKNOWN", "cycle": "UNKNOWN", "created": "UNKNOWN",
@@ -334,6 +345,7 @@ def inspect_run(entry):
         for name in required_input:
             safe_regular(run_dir / name)
         manifest = read_json(run_dir / "patch_manifest.json")
+        require_legacy_run_contract(manifest)
         assessment = read_json(run_dir / "assessment.json")
         state = read_json(run_dir / "execution_state.json")
         if any(text(document.get("run_id")) != run_id for document in (manifest, assessment, state)):

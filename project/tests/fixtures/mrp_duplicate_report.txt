@@ -1,0 +1,23 @@
+Oracle Interim Patch Installer version 12.2.0.1.54
+Copyright (c) 2026, Oracle Corporation.  All rights reserved.
+
+
+Oracle Home       : /synthetic/oracle/home
+Central Inventory : /synthetic/oraInventory
+   from           : /synthetic/oracle/home/oraInst.loc
+OPatch version    : 12.2.0.1.54
+OUI version       : 12.2.0.7.0
+Log file location : /synthetic/oracle/home/cfgtoollogs/opatch/opatch-synthetic.log
+
+Verifying environment and performing prerequisite checks...
+
+The following patch(es) are duplicate patches with patches installed in the Oracle Home.
+ [ 33566299 40096495 40127726 40130806 40180925]
+You have already installed same patch(es) with same UPI(s) or same version(s).
+These patch(es) will be skipped.
+
+
+OPatch Session completed with warnings.
+Log file location: /synthetic/oracle/home/cfgtoollogs/opatch/opatch-synthetic.log
+
+OPatch completed with warnings.

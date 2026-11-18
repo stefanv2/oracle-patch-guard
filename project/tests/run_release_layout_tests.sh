@@ -61,5 +61,17 @@ python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read(
   "$OEM_SOURCE/opg_blackout.py" || rc=1
 record 'OEM-releasebron slaagt voor shell- en Python-syntax' "$rc"
 
+rc=0
+for contract in artifact_manifest_v2.schema.json run_manifest_v3.schema.json oem_context_v2.schema.json; do
+  [[ -f "$ROOT/$contract" && ! -L "$ROOT/$contract" ]] || rc=1
+done
+[[ -f "$OEM_SOURCE/opg_manifest_contracts.py" && ! -L "$OEM_SOURCE/opg_manifest_contracts.py" ]] || rc=1
+record 'offline MRP-contracten en expliciete builder-companion zijn aanwezig' "$rc"
+
+python3 "$ROOT/project/tests/check_python36_compat.py" \
+  "$OEM_SOURCE/opg_manifest_contracts.py" "$OEM_SOURCE/opg_build_artifact_manifest.py" \
+  "$ROOT/signer/opg_prepare_cycle.py"
+record 'offline contractlaag behoudt Python 3.6 syntax en APIs' "$?"
+
 printf '\nRelease-layout results: %d passed, %d failed\n' "$passed" "$failed"
 [[ $failed -eq 0 ]]

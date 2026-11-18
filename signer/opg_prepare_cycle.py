@@ -145,12 +145,39 @@ def config(cycle, artifacts):
     return ''.join(k + '=' + v + '\n' for k, v in rows).encode('ascii')
 
 
+def legacy_manifest_json(raw):
+    """Activation accepts only the existing RU/OJVM artifact contract.
+
+    Keep this small boundary local: legacy standalone installations do not
+    acquire a new executable module dependency merely to reject MRP.
+    """
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError('duplicate JSON key: ' + key)
+            result[key] = value
+        return result
+
+    def reject(value):
+        raise ValueError('unsupported JSON number: ' + value)
+
+    if len(raw) > 1024 * 1024:
+        raise ValueError('manifest too large')
+    data = json.loads(raw, object_pairs_hook=pairs, parse_constant=reject, parse_float=reject)
+    if (not isinstance(data, dict) or type(data.get('schema_version')) is not int or
+            data['schema_version'] != 1 or set(data) !=
+            {'schema_version', 'patch_cycle', 'created_at', 'tree_hash_format', 'artifacts'}):
+        raise ValueError('unsupported cycle contract; MRP activation is disabled')
+    return data
+
+
 def validate(args, folder, ready=True):
     manifest = safe(folder / 'artifact_manifest.json', patch_root=args.patch_root)
     signature = safe(folder / 'artifact_manifest.sig', patch_root=args.patch_root)
     run(['/usr/bin/openssl', 'dgst', '-sha256', '-verify', str(safe(args.public_key)),
          '-signature', str(signature), str(manifest)])
-    data = json.loads(manifest.read_text())
+    data = legacy_manifest_json(manifest.read_text())
     require(set(data) == {'schema_version', 'patch_cycle', 'created_at', 'tree_hash_format', 'artifacts'},
             'manifest fields mismatch')
     require(data['schema_version'] == 1 and data['patch_cycle'] == args.cycle and
