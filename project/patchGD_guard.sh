@@ -1182,6 +1182,18 @@ write_precheck_summary() {
     'Maintenance window readiness is nog niet voldaan; vereist vóór PLAN/APPLY.'
 }
 
+write_assessment_evidence() {
+  local destination=$1 rc=0 OPG_ATOMIC_WRITE_ERROR=
+  opg_atomic_write "$destination" || rc=$?
+  if [[ "$OPG_ATOMIC_WRITE_ERROR" == directory_flush ]]; then
+    # The rename succeeded, but the report's publication was not confirmed.
+    if ! rm -f -- "$destination" || ! opg_sync_path "${destination%/*}"; then
+      opg_log ERROR "ASSESSMENT_EVIDENCE_WITHDRAWAL_UNCONFIRMED|path=$destination"
+    fi
+  fi
+  return "$rc"
+}
+
 emit_precheck_result() {
   local severity id sid_list timestamp
   sid_list=$(opg_manifest_sids 2>/dev/null | paste -sd, -)
@@ -1198,7 +1210,7 @@ emit_precheck_result() {
       [[ -n "$severity" && -n "$id" ]] || continue
       printf 'FINDING|severity=%s|id=%s\n' "$severity" "$id"
     done <"${RUN_DIR}/precheck_summary.psv"
-  } | opg_atomic_write "${RUN_DIR}/precheck_result.psv"; then
+  } | write_assessment_evidence "${RUN_DIR}/precheck_result.psv"; then
     opg_log ERROR "PRECHECK_EVIDENCE_WRITE_FAILED|path=${RUN_DIR}/precheck_result.psv"
     if [[ "$ASSESSMENT_STATUS" == READY || "$ASSESSMENT_STATUS" == CONDITIONAL ]]; then
       ASSESSMENT_STATUS=UNKNOWN
@@ -1862,7 +1874,7 @@ write_preapply_report() {
         "$(opg_json_escape "$severity")" "$(opg_json_escape "$id")" "$(opg_json_escape "$message")" "$(opg_json_escape "$evidence")"
     done <"${RUN_DIR}/preapply_findings.psv"
     printf '\n  ]\n}\n'
-  } | opg_atomic_write "${RUN_DIR}/preapply_assessment.json"
+  } | write_assessment_evidence "${RUN_DIR}/preapply_assessment.json"
 }
 
 perform_preapply_recheck() {

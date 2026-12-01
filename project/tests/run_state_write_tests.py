@@ -123,6 +123,24 @@ grep -q 'STATE_PUBLICATION_FAILED|reason=__REASON__' "$RUN_DIR/error"
     return expect_failure(name, command, ("apply_binary_patches",))
 
 
+def report_directory_flush_failure(name, command, functions):
+    inject = r'''
+opg_sync_path() {
+  if [[ "$1" != "$RUN_DIR" ]]; then return 0; fi
+  if [[ -f "$report" ]] && grep -Eq "$ready_pattern" "$report"; then
+    printf 'READY visible after rename\n' >>"$RUN_DIR/flush-failures"
+  fi
+  return 1
+}
+'''
+    check = r'''
+grep -Fxq 'READY visible after rename' "$RUN_DIR/flush-failures"
+[[ ! -e "$report" ]]
+grep -Fq "ASSESSMENT_EVIDENCE_WITHDRAWAL_UNCONFIRMED|path=$report" "$RUN_DIR/commands.log"
+'''
+    return expect_failure(name, inject + command + check, ("write_assessment_evidence",) + functions)
+
+
 def main():
     checks = []
     for name, command in atomic_cases():
@@ -136,7 +154,26 @@ opg_atomic_write() { cat >/dev/null; return 1; }
 emit_precheck_result >"$RUN_DIR/out"
 grep -Fq '|status=UNKNOWN|exit_code=30' "$RUN_DIR/out"
 [[ "$ASSESSMENT_EXIT" -eq 30 && ! -e "$RUN_DIR/precheck_result.psv" ]]
+''', ("write_assessment_evidence", "emit_precheck_result")))
+    checks.append(report_directory_flush_failure("PRECHECK withdraws READY after directory flush failure", r'''
+report="$RUN_DIR/precheck_result.psv"
+ready_pattern='\|status=READY\|exit_code=0$'
+ASSESSMENT_STATUS=READY; ASSESSMENT_EXIT=0; MONTH=JUL2026
+printf 'READY|FIXTURE|Evidence retained.\n' >"$RUN_DIR/findings.psv"
+: >"$RUN_DIR/precheck_summary.psv"
+opg_manifest_sids() { printf 'TESTDB\n'; }
+emit_precheck_result >"$RUN_DIR/out"
+grep -Fq '|status=UNKNOWN|exit_code=30' "$RUN_DIR/out"
+grep -Fxq 'READY|FIXTURE|Evidence retained.' "$RUN_DIR/findings.psv"
+[[ "$ASSESSMENT_STATUS:$ASSESSMENT_EXIT" == UNKNOWN:30 ]]
 ''', ("emit_precheck_result",)))
+    checks.append(report_directory_flush_failure("PREAPPLY withdraws READY after directory flush failure", r'''
+report="$RUN_DIR/preapply_assessment.json"
+ready_pattern='"status": "READY"'
+printf 'READY|FIXTURE|Evidence retained.|fixture.log\n' >"$RUN_DIR/preapply_findings.psv"
+if write_preapply_report READY "$EXIT_OK"; then exit 1; fi
+grep -Fxq 'READY|FIXTURE|Evidence retained.|fixture.log' "$RUN_DIR/preapply_findings.psv"
+''', ("write_preapply_report",)))
     checks.append(expect_failure("assessment SQL file failure stops before later files are written", r'''
 opg_atomic_write() { printf '%s\n' "$1" >>"$RUN_DIR/calls"; cat >/dev/null; return 1; }
 if write_sql_files; then exit 1; fi
