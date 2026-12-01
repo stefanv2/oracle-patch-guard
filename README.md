@@ -5,8 +5,8 @@ gestuurd framework voor het patchen van Oracle Database, met validatie van
 staged media, cryptografische goedkeuring en multi-target-ondersteuning.
 
 <p align="center">
-  <img src="docs/images/oracle-patch-guard.png"
-       alt="Oracle Patch Guard"
+  <img src="docs/images/oracle-patch-guard-v2.png"
+       alt="Oracle Patch Guard met Host Readiness en Patch Lifecycle"
        width="900">
 </p>
 
