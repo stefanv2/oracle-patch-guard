@@ -113,6 +113,7 @@ load_run_context() { :; }
 initialize_local_media() { :; }
 opg_acquire_lock() { :; }
 opg_release_lock() { :; }
+recheck_host_platform() { :; }
 opg_prepare_database_baseline_snapshot() { :; }
 verify_resume_environment() { :; }
 verify_resume_listener_progress() { :; }

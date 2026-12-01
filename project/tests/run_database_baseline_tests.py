@@ -137,6 +137,7 @@ printf '%s' 'changed after validation' >"$RUN_DIR/database_state_before.csv"
 opg_mark_failure() { :; }; opg_result_line() { :; }; report_approval_blocked() { :; }
 initialize_local_media() { :; }; opg_acquire_lock() { :; }; opg_release_lock() { :; }
 opg_write_state() { :; }; verify_resume_environment() { :; }
+recheck_host_platform() { :; }
 perform_preapply_recheck() { :; }; opg_verify_manifest_hash() { :; }
 verify_approval() { :; }; confirm_interactive_apply() { :; }; opg_sha256() { command sha256sum "$1" | awk '{print $1}'; }
 perform_opatch_upgrade() { echo OPATCH >>"$RUN_DIR/mutations"; }

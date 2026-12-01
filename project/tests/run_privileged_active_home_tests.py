@@ -124,13 +124,14 @@ class HelperTests(unittest.TestCase):
 
 
 class GuardTests(unittest.TestCase):
-    def inspect(self, mode, rc, transcript, trust="yes", route="inspect"):
+    def inspect(self, mode, rc, transcript, trust="yes", route="inspect", initial_namespace=True):
         shell = r'''
 set -uo pipefail
 ACTIVE_HOME_INSPECTION_MODE=privileged
 EXIT_UNKNOWN=30 EXIT_BLOCKED=20
 TARGET_ORACLE_HOME=$1; RUN_DIR=$2
 PATCH_ROOT=/fixture; MONTH=TEST
+active_home_initial_pid_namespace() { [[ "$TEST_INITIAL_NAMESPACE" == yes ]]; }
 case "$5" in
   missing) active_home_executable_trusted() { return 1; } ;;
   yes) active_home_executable_trusted() {
@@ -159,6 +160,7 @@ begin_apply_retry() { printf 'checkpoint consumed\n'; }
 opg_run_critical() { printf 'patch command: %s\n' "$1"; }
 opg_write_state() { :; }
 TEST_HELPER_RC=$4
+TEST_INITIAL_NAMESPACE=$7
 case "$6" in
   inspect) run_active_home_inspection test "$RUN_DIR/result" "$3" ;;
   visibility) preapply_active_home_visibility ;;
@@ -172,7 +174,8 @@ esac
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "helper-output").write_text(transcript)
             result = subprocess.run(["bash", "-c", functions + "\n" + shell, "_", HOME, tmp, mode,
-                                     str(rc), trust, route], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                     str(rc), trust, route, "yes" if initial_namespace else "no"],
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             calls = Path(tmp) / "calls"
             return result, calls.read_text() if calls.exists() else ""
 
@@ -203,6 +206,14 @@ esac
         result, calls = self.inspect("scan", 0, "", trust="missing")
         self.assertEqual(result.returncode, 30, result.stderr)
         self.assertEqual(calls, "")
+
+    def test_nested_pid_namespace_fails_before_sudo_for_existing_helper(self):
+        for mode, marker in (("visibility", "PROC_COVERAGE_CONFIRMED"), ("scan", "ACTIVE_HOME_SCAN_CLEAR")):
+            with self.subTest(mode=mode):
+                result, calls = self.inspect(mode, 0, marker + "\n" + BINDING.format(mode, HOME, 0),
+                                             initial_namespace=False)
+                self.assertEqual(result.returncode, 30, result.stderr)
+                self.assertEqual(calls, "")
 
     def test_missing_executable_is_untrusted(self):
         with tempfile.TemporaryDirectory() as tmp:

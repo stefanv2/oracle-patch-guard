@@ -7,7 +7,7 @@ Oracle Patch Guard automatiseert de herkenbare `patchGD.sh`-werkwijze als een lo
 
 ## Ondersteunde scope
 
-- Oracle Database 19c op Oracle Linux 8/9;
+- Oracle Database 19c op Oracle Linux 8/9 en op [Oracle Linux 7.9 met UEK6](../docs/OL7_ACTIVE_HOME_DEPLOYMENT.md), op x86_64;
 - Bash, single-instance;
 - één of meerdere databases in exact één gedeelde Oracle Home;
 - in-place DB-RU gevolgd door OJVM;

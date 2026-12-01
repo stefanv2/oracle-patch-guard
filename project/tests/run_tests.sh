@@ -572,6 +572,82 @@ for summary_id in PATCH_CONFLICT_READINESS TOPOLOGY_READINESS DATABASE_RUNTIME_R
 done
 record 'succesvolle PRECHECK-controles tonen compacte READY-summary' 0 "$summary_rc"
 
+platform_identity() {
+  local definition
+  definition=$(sed -n '/^read_os_release() {$/,/^}$/p' "$ROOT/patchGD_guard.sh") || return 1
+  bash -c "$definition"$'\n''read_os_release "$1"' _ "$1"
+}
+printf 'ID="ol"\nVERSION_ID="7.9"\n' >"$CASE_DIR/os-release"
+[[ $(platform_identity "$CASE_DIR/os-release") == 'ol|7.9' ]]
+record 'os-release levert de exacte OL7-identiteit' 0 $?
+printf 'ID=rhel\n' >>"$CASE_DIR/os-release"
+platform_identity "$CASE_DIR/os-release" >/dev/null
+record 'Dubbele os-release-identiteit wordt geweigerd' 1 $?
+
+while IFS='|' read -r label id version arch kernel expected finding; do
+  setup_case "platform-$label"
+  printf '\nMOCK_OS_ID=%s\nMOCK_OS_VERSION=%s\nMOCK_ARCH=%s\nMOCK_KERNEL_RELEASE=%s\n' \
+    "$id" "$version" "$arch" "$kernel" >>"$FIXTURE_ENV"
+  precheck PLATFORM; rc=$?
+  grep -Fxq "kernel=$kernel" "$RUN_ROOT/PLATFORM/host_info.txt" || rc=99
+  if [[ -n "$finding" ]]; then
+    grep -Fq "BLOCKED|$finding|" "$RUN_ROOT/PLATFORM/findings.psv" || rc=98
+  elif grep -Eq 'BLOCKED\|(OS_UNSUPPORTED|ARCH_UNSUPPORTED)\|' "$RUN_ROOT/PLATFORM/findings.psv"; then
+    rc=97
+  fi
+  record_precheck "PRECHECK-platform $label" "$expected" "$rc" "$CASE_DIR/PLATFORM.out"
+done <<'EOF'
+OL7-UEK6|ol|7.9|x86_64|5.4.17-2136.338.4.2.el7uek.x86_64|10|
+OL7-UEK6-minimum|ol|7.9|x86_64|5.4.17-2011.4.4.el7uek.x86_64|10|
+OL8|ol|8.10|x86_64|5.4.17-2136.300.7.el8uek.x86_64|10|
+OL9|ol|9.6|x86_64|5.15.0-300.163.18.el9uek.x86_64|10|
+OL9-zonder-kernelbewijs|ol|9.6|x86_64||10|
+OL7-RHCK|ol|7.9|x86_64|3.10.0-1160.119.1.el7.x86_64|20|OS_UNSUPPORTED
+OL7-oude-UEK6|ol|7.9|x86_64|5.4.17-2011.4.3.el7uek.x86_64|20|OS_UNSUPPORTED
+OL7-andere-kernelreeks|ol|7.9|x86_64|5.15.0-300.163.18.el7uek.x86_64|20|OS_UNSUPPORTED
+OL7-ARM|ol|7.9|aarch64|5.4.17-2011.4.4.el7uek.x86_64|20|ARCH_UNSUPPORTED
+OL7-afwijkende-kernelsuffix|ol|7.9|x86_64|5.4.17-2011.4.4.el7uek.x86_64.debug|20|OS_UNSUPPORTED
+OL7-kernel-onbekend|ol|7.9|x86_64||20|OS_UNSUPPORTED
+OL7-oude-release|ol|7.8|x86_64|5.4.17-2011.4.4.el7uek.x86_64|20|OS_UNSUPPORTED
+RHEL7|rhel|7.9|x86_64|5.4.17-2011.4.4.el7uek.x86_64|20|OS_UNSUPPORTED
+OL9-ARM|ol|9.6|aarch64|5.15.0-300.163.18.el9uek.aarch64|20|ARCH_UNSUPPORTED
+OL10|ol|10.0|x86_64|6.12.0-100.el10uek.x86_64|20|OS_UNSUPPORTED
+EOF
+
+setup_case platform-apply
+printf '\nMOCK_OS_VERSION=7.9\nMOCK_KERNEL_RELEASE=5.4.17-2136.338.4.2.el7uek.x86_64\n' >>"$FIXTURE_ENV"
+assess PLATFORM-APPLY; rc=$?
+record 'ASSESS accepteert OL7.9 met UEK6' 10 "$rc" "$CASE_DIR/PLATFORM-APPLY.out"
+plan PLATFORM-APPLY; token=$(approval PLATFORM-APPLY)
+guard apply --dry-run --non-interactive --run-id PLATFORM-APPLY \
+  --approved-manifest "$RUN_ROOT/PLATFORM-APPLY/patch_manifest.json" --approval-token "$token" \
+  >"$CASE_DIR/platform-apply.out" 2>&1; rc=$?
+record 'PREAPPLY accepteert OL7.9 met UEK6 in dry-run' 0 "$rc" "$CASE_DIR/platform-apply.out"
+printf '\nMOCK_KERNEL_RELEASE=3.10.0-1160.119.1.el7.x86_64\n' >>"$FIXTURE_ENV"
+guard apply --non-interactive --run-id PLATFORM-APPLY \
+  --approved-manifest "$RUN_ROOT/PLATFORM-APPLY/patch_manifest.json" --approval-token "$token" \
+  >"$CASE_DIR/platform-apply.out" 2>&1; rc=$?
+grep -Fq 'BLOCKED|PLATFORM_CHANGED|' "$RUN_ROOT/PLATFORM-APPLY/preapply_findings.psv" || rc=99
+record 'PREAPPLY blokkeert een niet-ondersteunde kernel' 20 "$rc" "$CASE_DIR/platform-apply.out"
+assert_no_downtime_started 'Niet-ondersteunde OL7-kernel start geen downtime' PLATFORM-APPLY
+
+setup_case preapply-evidence-write
+assess EVIDENCE-WRITE; plan EVIDENCE-WRITE; token=$(approval EVIDENCE-WRITE)
+mock_bin="$CASE_DIR/mock-bin"; mkdir "$mock_bin"
+cat >"$mock_bin/mv" <<'EOF'
+#!/bin/bash
+[[ ${!#} != */preapply_assessment.json ]] || exit 1
+exec /usr/bin/mv "$@"
+EOF
+chmod 0750 "$mock_bin/mv"
+sed -i "s|^SAFE_PATH=.*|SAFE_PATH=$mock_bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin|" "$CONFIG"
+guard apply --non-interactive --run-id EVIDENCE-WRITE \
+  --approved-manifest "$RUN_ROOT/EVIDENCE-WRITE/patch_manifest.json" --approval-token "$token" \
+  >"$CASE_DIR/preapply-evidence.out" 2>&1; rc=$?
+grep -Fq 'PREAPPLY_EVIDENCE_WRITE_FAILED' "$CASE_DIR/preapply-evidence.out" || rc=99
+record 'PREAPPLY blokkeert bij mislukte evidencepublicatie' 30 "$rc" "$CASE_DIR/preapply-evidence.out"
+assert_no_downtime_started 'Mislukte PREAPPLY-evidencepublicatie start geen downtime' EVIDENCE-WRITE
+
 setup_case ojvm-perl
 perl_check_bin="$CASE_DIR/opatch-path"
 perl_check_lib="$CASE_DIR/perl-lib"
@@ -934,8 +1010,17 @@ for signal in TERM INT; do
   record "${signal} tijdens PRECHECK schrijft geen formele lifecycle-artifacts" 0 "$isolation_rc"
 done
 
+set_platform_ol7_uek6() {
+  printf '\nMOCK_OS_VERSION=7.9\nMOCK_KERNEL_RELEASE=5.4.17-2136.338.4.2.el7uek.x86_64\n' >>"$FIXTURE_ENV"
+}
+
+set_platform_ol7_rhck() {
+  printf '\nMOCK_OS_VERSION=7.9\nMOCK_KERNEL_RELEASE=3.10.0-1160.119.1.el7.x86_64\n' >>"$FIXTURE_ENV"
+}
+
 prepare_active_home_case() {
   setup_case "$1"
+  if [[ ${2:-} == ol7 ]]; then set_platform_ol7_uek6; fi
   assess ACTIVE >/dev/null
   plan ACTIVE >/dev/null
   ACTIVE_TOKEN=$(approval ACTIVE)
@@ -1101,7 +1186,7 @@ actual=$(sed -nE 's/.*COMMAND_START\|label=((active_files|active_home|apply_db_r
 record 'vrijgegeven home behoudt de DB-RU en OJVM-volgorde' 0 "$rc" "$CASE_DIR/active.out"
 
 for stage in before_db before_ojvm; do
-  prepare_active_home_case "retry-$stage"
+  prepare_active_home_case "retry-$stage" ol7
   printf '\nMOCK_RC_active_home_%s=20\n' "$stage" >>"$FIXTURE_ENV"
   active_home_apply; rc=$?
   grep -Fq 'OEM Retry : ALLOWED' "$CASE_DIR/active.out" &&
@@ -1113,6 +1198,14 @@ for stage in before_db before_ojvm; do
   record "retry $stage blijft geblokkeerd zolang proces actief is" 40 "$rc" "$CASE_DIR/active.out"
   sed -i "/^MOCK_RC_active_home_${stage}=/d" "$FIXTURE_ENV"
   before=$(active_run_state_and_approval_hashes)
+  set_platform_ol7_rhck
+  active_home_apply; rc=$?
+  if [[ "$stage" == before_db && -e "$ACTIVE_RUN/apply_db_ru.log" ]]; then rc=99; fi
+  grep -Fq 'PLATFORM_CHANGED|' "$CASE_DIR/active.out" &&
+    grep -Fq '|status=BLOCKED|phase=PRE_BINARY_CHECK|' "$CASE_DIR/active.out" &&
+    [[ ! -e "$ACTIVE_RUN/apply_ojvm.log" && "$before" == "$(active_run_state_and_approval_hashes)" ]] || rc=99
+  record "retry $stage blokkeert RHCK en bewaart het checkpoint" 20 "$rc" "$CASE_DIR/active.out"
+  set_platform_ol7_uek6
   printf '\nMOCK_EXECUTE_OJVM_PERL_CHECK=true\n' >>"$FIXTURE_ENV"
   PERL5LIB="$perl_check_lib" PERL5OPT=-MWithoutFileCopy active_home_apply; rc=$?
   if [[ "$stage" == before_db && -e "$ACTIVE_RUN/apply_db_ru.log" ]]; then
@@ -1133,7 +1226,7 @@ for stage in before_db before_ojvm; do
   record "retry $stage hervat dezelfde run en past RU eenmaal toe" 0 "$rc" "$CASE_DIR/active.out"
 done
 
-prepare_active_home_case retry-perl-late
+prepare_active_home_case retry-perl-late ol7
 printf '\nMOCK_RC_active_home_before_db=20\n' >>"$FIXTURE_ENV"
 active_home_apply; rc=$?
 grep -Fq 'OEM Retry : ALLOWED' "$CASE_DIR/active.out" || rc=99
@@ -1151,6 +1244,14 @@ grep -Fq '|status=BLOCKED|phase=PRE_BINARY_CHECK|' "$CASE_DIR/active.out" &&
 record 'retry before_db hercontroleert vóór OJVM en bewaart de voltooide RU-state' 20 "$rc" "$CASE_DIR/active.out"
 
 sed -i '/^MOCK_RC_ojvm_perl_before_ojvm=/d' "$FIXTURE_ENV"
+before=$(active_run_state_and_approval_hashes)
+set_platform_ol7_rhck
+active_home_apply resume; rc=$?
+grep -Fq 'PLATFORM_CHANGED|' "$CASE_DIR/active.out" &&
+  grep -Fq '|status=BLOCKED|phase=RESUME|' "$CASE_DIR/active.out" &&
+  [[ ! -e "$ACTIVE_RUN/apply_ojvm.log" && "$before" == "$(active_run_state_and_approval_hashes)" ]] || rc=99
+record 'RESUME blokkeert RHCK en bewaart de voltooide RU-state' 20 "$rc" "$CASE_DIR/active.out"
+set_platform_ol7_uek6
 active_home_apply resume; rc=$?
 [[ $(grep -Fc 'COMMAND_START|label=apply_db_ru|' "$ACTIVE_RUN/commands.log") == 1 &&
    $(grep -Fc 'COMMAND_START|label=apply_ojvm|' "$ACTIVE_RUN/commands.log") == 1 &&
