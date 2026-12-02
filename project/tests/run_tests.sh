@@ -196,6 +196,8 @@ python3 "$ROOT/tests/run_active_home_tests.py"
 record 'Active Home-helpersuite' 0 $?
 python3 "$ROOT/tests/run_privileged_active_home_tests.py"
 record 'Privileged Active Home-helpersuite' 0 $?
+bash "$ROOT/tests/run_bootstrap_sudoers_tests.sh"
+record 'BOOTSTRAP-sudoers en herstel' 0 $?
 
 # 2. Meerdere databases in dezelfde home -> afzonderlijke CONDITIONAL.
 setup_case multi multiple_databases; printf 'DB1:%s:Y\nDB2:%s:Y\n' "$HOME_DIR" "$HOME_DIR" >"$ORATAB"; assess R2; record 'meerdere databases zelfde home' 10 $? "$CASE_DIR/R2.out"

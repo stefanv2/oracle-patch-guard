@@ -70,7 +70,7 @@ if [[ $# -eq 1 && $1 == -c ]]; then
 fi
 [[ $# -eq 2 && $1 == -cf && -f $2 ]] || exit 2
 grep -q 'BROKEN_SUDOERS' "$2" && exit 1
-grep -Eq '/usr/local/sbin/opg_context_root.sh publish-completion [*]|OPG_ACTIVE_HOME_INSPECTION|^@include ' "$2" || exit 1
+grep -Eq '/usr/local/sbin/opg_context_root.sh publish-completion [*]|OPG_ACTIVE_HOME_INSPECTION|^#include ' "$2" || exit 1
 exec /usr/sbin/visudo "$@"
 EOF
 chmod 0755 "$VISUDO"
@@ -396,7 +396,7 @@ printf '#!/bin/false\n' >"$ACTIVE_HOME/bin/oracle"
 printf '#!/bin/false\n' >"$BASE/usr/bin/sudo"
 chmod 04111 "$BASE/usr/bin/sudo"
 cp "$ROOT/config/examples/oracle-patch-guard-active-home.sudoers" "$ACTIVE_SOURCE"
-printf 'root ALL=(ALL) ALL\n@includedir "%s"\n' "$BASE/etc/sudoers.d" >"$BASE/etc/sudoers"
+printf 'root ALL=(ALL) ALL\n#includedir %s\n' "$BASE/etc/sudoers.d" >"$BASE/etc/sudoers"
 chmod 0440 "$BASE/etc/sudoers"
 set_fixture_namespaces() {
     local view

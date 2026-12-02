@@ -290,7 +290,8 @@ install_privileged_active_home() {
     "$VISUDO_BIN" -c || fail "bestaande volledige sudoers-policy ongeldig"
     if [[ ! -e "$ACTIVE_SUDOERS" ]]; then
         # Checking the combined candidate also catches duplicate aliases.
-        printf '@include "%s"\n@include "%s"\n' "$existing_sudoers" \
+        # Both paths are fixed and contain no spaces. Classic #include also works on sudo 1.8.
+        printf '#include %s\n#include %s\n' "$existing_sudoers" \
             "$SOURCE_STAGE/oracle-patch-guard-active-home.sudoers" >"$SOURCE_STAGE/combined-sudoers"
         "$VISUDO_BIN" -cf "$SOURCE_STAGE/combined-sudoers" || fail "volledige sudoers-candidate ongeldig"
     fi
