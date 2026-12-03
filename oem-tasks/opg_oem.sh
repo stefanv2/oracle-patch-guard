@@ -96,6 +96,18 @@ config_path_value() {
   printf '%s' "$found"
 }
 
+pin_release() {
+  local release_root wrapper_path
+  release_root=$(cd -P -- "${OPG_ROOT}/current" 2>/dev/null && pwd -P) ||
+    fail "$EXIT_BLOCKED" ROUTING 'Geconfigureerde current-release ontbreekt.'
+  wrapper_path=$(readlink -f -- "$1") || fail "$EXIT_UNKNOWN" ROUTING 'Wrapperpad kon niet worden opgelost.'
+  TASK_ROOT=${release_root}/oem-tasks
+  PROJECT_ROOT=${release_root}/project
+  [[ "$wrapper_path" == "$TASK_ROOT/opg_oem.sh" && -d "$TASK_ROOT" && ! -L "$TASK_ROOT" &&
+      -d "$PROJECT_ROOT" && ! -L "$PROJECT_ROOT" ]] ||
+    fail "$EXIT_BLOCKED" ROUTING 'Wrapper en geconfigureerde current horen niet bij dezelfde release.'
+}
+
 TEST_MODE=false
 if [[ ${OPG_WRAPPER_TEST_MODE:-0} == 1 ]]; then
   TEST_MODE=true
@@ -123,8 +135,7 @@ else
   OPG_ROOT=$(config_path_value "$CONFIG_FILE" OPG_ROOT) || exit $?
   APPROVAL_ROOT=$(config_path_value "$CONFIG_FILE" APPROVAL_ROOT) || exit $?
   CONTEXT_ROOT=/var/lib/oracle-patch-guard
-  TASK_ROOT=${OPG_ROOT}/current/oem-tasks
-  PROJECT_ROOT=${OPG_ROOT}/current/project
+  pin_release "${BASH_SOURCE[0]}"
   DISCOVERY_FIXTURE=
   CONTEXT_OWNER=root
   CONTEXT_GROUP=oinstall

@@ -38,7 +38,9 @@ config_path_value() {
   printf '%s' "$found"
 }
 
-if [[ -n ${OPG_ROOT:-} ]]; then PROJECT=${OPG_ROOT}/current/project; else OPG_ROOT=$(config_path_value OPG_ROOT) || exit 30; PROJECT=${OPG_ROOT}/current/project; fi
+PROJECT=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || exit 30
+[[ -f "$PROJECT/patchGD_guard.sh" && -r "$PROJECT/patchGD_guard.sh" && ! -L "$PROJECT/patchGD_guard.sh" ]] || exit 20
+if [[ -z ${OPG_ROOT:-} ]]; then OPG_ROOT=$(config_path_value OPG_ROOT) || exit 30; fi
 if [[ -n ${OPG_APPROVAL_ROOT:-} ]]; then APPROVAL_ROOT=$OPG_APPROVAL_ROOT; else APPROVAL_ROOT=$(config_path_value APPROVAL_ROOT) || exit 30; fi
 for deployment_path in "$OPG_ROOT" "$APPROVAL_ROOT"; do
   [[ "$deployment_path" == /* && "$deployment_path" =~ ^/[A-Za-z0-9_./-]+$ && "$deployment_path" != *'//'*

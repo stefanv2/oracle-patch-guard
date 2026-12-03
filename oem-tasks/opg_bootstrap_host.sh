@@ -81,6 +81,28 @@ SRC_CONFIG="$OPG_ROOT/config/patchGD_guard.conf"
 SRC_KEY="$OPG_ROOT/config/approval_public.pem"
 SRC_PROCEDURE="$OPG_ROOT/config/oracle_home_rebuild.md"
 
+validate_prepare_sources() {
+    local directory="$OPG_ROOT/config" source identity mode
+    [[ -d "$directory" && ! -L "$directory" ]] || fail "centrale configdirectory ontbreekt of is onveilig"
+    for source in "$directory" "$SRC_CONFIG" "$SRC_KEY" "$SRC_PROCEDURE"; do
+        identity=$(stat -c '%u:%a' -- "$source") || fail "configmetadata onleesbaar: $source"
+        mode=${identity#*:}
+        [[ "$identity" =~ ^0:[0-7]{3,4}$ ]] && (( (8#$mode & 0022) == 0 )) ||
+            fail "centrale configbron moet root-owned en beschermd zijn: $source"
+    done
+    runuser -u "$RUN_USER" -- /bin/test -x "$directory" || fail "centrale configdirectory niet toegankelijk voor $RUN_USER"
+    for source in "$SRC_CONFIG" "$SRC_KEY" "$SRC_PROCEDURE"; do
+        runuser -u "$RUN_USER" -- /bin/test -r "$source" || fail "centrale configbron niet leesbaar voor $RUN_USER: $source"
+    done
+    if [[ "$RUN_USER" != root ]]; then
+        for source in "$directory" "$SRC_CONFIG" "$SRC_KEY" "$SRC_PROCEDURE"; do
+            if runuser -u "$RUN_USER" -- /bin/test -w "$source"; then
+                fail "centrale configbron schrijfbaar voor $RUN_USER: $source"
+            fi
+        done
+    fi
+}
+
 cleanup() {
     if [[ "$ACTIVE_COMMITTED" == false ]]; then
         if [[ "$ACTIVE_NEW_SUDOERS" == true ]]; then
@@ -323,7 +345,7 @@ install_privileged_active_home() {
 }
 
 validate_config_candidate() {
-    local candidate=$1 raw key value required_key semantic_value
+    local candidate=$1 raw key value required_key semantic_value check_file release_check
     declare -A seen=()
     declare -A required=(
         [PATCH_ROOT]=1
@@ -385,6 +407,14 @@ validate_config_candidate() {
         [[ -n "$value" ]] || continue
         [[ "$value" =~ ^/[A-Za-z0-9_./-]+$ && -f "$value" && -x "$value" && ! -L "$value" ]] \
             || fail "geconfigureerde hook ontbreekt of is onveilig: $key"
+        if [[ "$value" == */current/project/checks/* || "$value" == */releases/*/project/checks/* ]]; then
+            check_file=${value##*/}
+            release_check=$(realpath -e -- "$BASE") || fail "BOOTSTRAP-release kon niet worden opgelost"
+            release_check+=/project/checks/$check_file
+            [[ ( "$value" == "$BASE/project/checks/$check_file" || "$value" == "$release_check" ) &&
+                ! -L "${release_check%/*}" && -x "$release_check" && ! -L "$release_check" ]] ||
+                fail "geconfigureerde releasehook wijkt af van BOOTSTRAP-release: $key"
+        fi
     done
     if [[ ${CONFIG_VALUES[BACKUP_CHECK_COMMAND]:-} == */check_rman_backup ]]; then
         for key in EXPECTED_SBT_LIBRARY EXPECTED_BACKUP_HOST EXPECTED_STORAGE_UNIT; do
@@ -416,7 +446,7 @@ validate_config_candidate() {
 
 [[ $EUID -eq 0 ]] || fail "bootstrap moet als root draaien"
 
-for dependency in bash python3 openssl sudo flock timeout sha256sum stat readlink realpath mktemp \
+for dependency in bash python3 openssl sudo flock timeout sha256sum stat readlink realpath mktemp runuser \
                   install cmp mv rm chown chmod awk grep sed cut head tail tr sort find xargs \
                   pgrep df du date hostname id getent unzip zipinfo cp cat sync rmdir; do
     command -v "$dependency" >/dev/null 2>&1 || fail "vereiste OS-tool ontbreekt: $dependency"
@@ -441,6 +471,7 @@ for src in "$SRC_CONTEXT" "$SRC_MEDIA_SH" "$SRC_MEDIA_PY" "$SRC_SUDOERS" "$SRC_C
     mode=$(stat -c '%a' "$src") || fail "bron-mode onleesbaar: $src"
     (( (8#$mode & 0022) == 0 )) || fail "bronbestand is group/world-writable: $src"
 done
+validate_prepare_sources
 # Freeze the incoming bundle before validation; activation uses these same bytes.
 SOURCE_STAGE=$(mktemp -d /tmp/opg-bootstrap-source.tmp.XXXXXX) || fail "staging mislukt"
 for source_var in SRC_CONTEXT SRC_MEDIA_SH SRC_MEDIA_PY SRC_SUDOERS SRC_CONFIG SRC_KEY SRC_PROCEDURE; do

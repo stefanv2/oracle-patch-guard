@@ -50,10 +50,11 @@ done <"$CONFIG"
 BASE=${paths[OPG_ROOT]:-}; RUN_ROOT=${paths[RUN_ROOT]:-}; LOCK_ROOT=${paths[LOCK_ROOT]:-}
 [[ -n "$BASE" && -n "$RUN_ROOT" && -n "$LOCK_ROOT" ]] || fail 20 "required runtime paths missing"
 CONFIG_SRC="$BASE/config"
-PROJECT="$BASE/current/project"
+TASK_DIR=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || fail 20 "release task directory unavailable"
+PROJECT="$TASK_DIR/../project"
 
 # Centrale bron bereikbaar?
-test -d "$PROJECT" || fail 20 "central project unavailable"
+[[ -d "$PROJECT" && ! -L "$PROJECT" ]] || fail 20 "release project unavailable"
 test -r "$CONFIG_SRC/patchGD_guard.conf" || fail 20 "central config unavailable"
 test -r "$CONFIG_SRC/approval_public.pem" || fail 20 "approval public key unavailable"
 test -r "$CONFIG_SRC/oracle_home_rebuild.md" || fail 20 "recovery procedure unavailable"
@@ -87,7 +88,7 @@ done
 for target in "$CONTEXT_HELPER" "$MEDIA_HELPER" "$MEDIA_ENGINE"; do
   [[ -f "$target" && ! -L "$target" && $(stat -c '%U:%G:%a' "$target") == root:root:755 ]] \
     || fail 20 "unsafe installed helper: $target; rerun bootstrap"
-  cmp -s "$BASE/current/oem-tasks/${target##*/}" "$target" || fail 20 "helper release differs; rerun bootstrap"
+  cmp -s "$TASK_DIR/${target##*/}" "$target" || fail 20 "helper release differs; rerun bootstrap"
 done
 for spec in "$ETC_DIR|root:root:755" "$CONTEXT_ROOT|root:${CONFIG_GROUP}:750" \
             "$RUN_ROOT|${RUN_USER}:${CONFIG_GROUP}:750" "$LOCK_ROOT|root:${CONFIG_GROUP}:2770"; do

@@ -12,10 +12,12 @@ canon_file() { readlink -f -- "$1" 2>/dev/null; }
 json_escape() { local v=${1-}; v=${v//\\/\\\\}; v=${v//\"/\\\"}; v=${v//$'\n'/\\n}; printf '%s' "$v"; }
 safe_regular() { [[ -f "$1" && ! -L "$1" && -r "$1" ]]; }
 tree_hash() {
-  local directory=$1 list
-  list=$(mktemp "${TMPDIR:-/tmp}/opg-recovery-hash.XXXXXX") || return 1
-  find "$directory" -type f -print0 2>/dev/null | sort -z | xargs -0 sha256sum >"$list" 2>/dev/null || { rm -f -- "$list"; return 1; }
-  sha "$list"; local rc=$?; rm -f -- "$list"; return "$rc"
+  local digest
+  [[ -d "$1" && ! -L "$1" ]] || return 1
+  # Keep the existing checksum-record format and sort by bytes in all locales.
+  # Stream the records so TMPDIR cannot place a scratch file inside the tree.
+  digest=$(find "$1" -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum -- | sha256sum) || return 1
+  printf '%s\n' "${digest%% *}"
 }
 
 target_home=${TARGET_ORACLE_HOME:-}; run_dir=${RUN_DIR:-}; run_id=${RUN_ID:-}; host=${HOST_NAME:-}

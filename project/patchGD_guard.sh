@@ -441,6 +441,16 @@ run_optional_check() {
   if [[ -z "$command_text" ]]; then
     printf 'NOT_CONFIGURED\n' >"$output"; return 3
   fi
+  if [[ "$command_text" == */current/project/checks/* ||
+        "$command_text" == */releases/*/project/checks/* || "$command_text" == "$SCRIPT_DIR/checks/"* ]]; then
+    local check_file=${command_text##*/} pinned_check="$SCRIPT_DIR/checks/${command_text##*/}"
+    if [[ ( "$command_text" != "$pinned_check" &&
+            "$command_text" != "${OPG_ROOT:-}/current/project/checks/$check_file" ) ||
+          -L "$SCRIPT_DIR/checks" || -L "$pinned_check" ]]; then
+      printf 'CHECK_RELEASE_MISMATCH\n' >"$output"; return 3
+    fi
+    command_text=$pinned_check
+  fi
   # Organisatiespecifieke commando's worden uitsluitend als vooraf beheerde,
   # argumentloze executables geaccepteerd; geen eval of shellfragmenten.
   [[ "$command_text" =~ ^/[A-Za-z0-9_./-]+$ && -x "$command_text" ]] || { printf 'INVALID_CHECK_COMMAND\n' >"$output"; return 3; }

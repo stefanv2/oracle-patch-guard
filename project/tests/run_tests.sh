@@ -334,6 +334,58 @@ guard apply --dry-run --non-interactive --run-id R37 --approved-manifest "$RUN_R
 rc=$?; grep -q '"state": "03_PLAN_GENERATED"' "$RUN_ROOT/R37/execution_state.json" || rc=99
 record 'apply dry-run respecteert mutatiegrens' 0 "$rc" "$CASE_DIR/apply.out"; assert_no_downtime_started 'apply dry-run veroorzaakt geen downtime' R37
 
+setup_case recoveryapproval
+(
+  base_image="$CASE_DIR/base-image.zip"
+  procedure="$CASE_DIR/rebuild.md"
+  zip="$OPATCH_ROOT/p6880880_190000_Linux-x86-64.zip"
+  mkdir -p "$HOME_DIR/dbs" "$HOME_DIR/network/admin" "$CASE_DIR/recovery-sql" "$CASE_DIR/approvals/RECOVERY"
+  printf 'fixture image\n' >"$base_image"
+  printf 'fixture procedure\n' >"$procedure"
+  printf 'fixture network config\n' >"$HOME_DIR/network/admin/sqlnet.ora"
+  printf 'fixture password-file contents\n' >"$HOME_DIR/dbs/orapwDB1"
+  printf 'fixture spfile contents\n' >"$HOME_DIR/dbs/spfileDB1.ora"
+  printf 'inventory_loc=%s/central_inventory\n' "$CASE_DIR" >"$CASE_DIR/oraInst.loc"
+  printf 'SPFILE|%s/dbs/spfileDB1.ora\nDBPROP|DB1|DB1|PRIMARY|READ WRITE|YES\nSERVICES|DB1_APP\n' \
+    "$HOME_DIR" >"$CASE_DIR/recovery-sql/DB1.txt"
+  printf '#!/bin/bash\nexit 0\n' >"$CASE_DIR/backup-check"
+  chmod 0755 "$CASE_DIR/backup-check"
+  cat >>"$CONFIG" <<EOF
+ORACLE_HOME_RECOVERY_CHECK_COMMAND=$ROOT/checks/check_oracle_home_recovery
+RECOVERY_BASE_IMAGE=$base_image
+RECOVERY_BASE_IMAGE_SHA256=$(sha256sum "$base_image" | awk '{print $1}')
+OPATCH_ZIP_SHA256=$(sha256sum "$zip" | awk '{print $1}')
+ORAINST_LOC=$CASE_DIR/oraInst.loc
+HOME_RECOVERY_PROCEDURE=$procedure
+HOME_REBUILD_MIN_FREE_MB=0
+BACKUP_CHECK_COMMAND=$CASE_DIR/backup-check
+EOF
+  printf '\nMOCK_CHECK_ORACLE_HOME_RECOVERY=EXECUTE\nTEST_REQUIRE_SIGNATURES=true\n' >>"$FIXTURE_ENV"
+  export ORACLE_BASE_OVERRIDE="$HOME_DIR" RECOVERY_SQL_FIXTURE_DIR="$CASE_DIR/recovery-sql"
+  export RECOVERY_OPATCH_ZIP_VERSION_OVERRIDE=12.2.0.1.52
+  export OPG_ROOT="$CASE_DIR" OPG_APPROVAL_ROOT="$CASE_DIR/approvals" OPG_CONFIG_FILE="$CONFIG"
+  assess RECOVERY
+  [[ $? == 10 ]] || exit 91
+  plan RECOVERY || exit 92
+  TEST_SIGN_APPROVAL=1 approval RECOVERY >/dev/null || exit 93
+  cp "$RUN_ROOT/RECOVERY/"{patch_manifest.json,approval.json} "$OPG_APPROVAL_ROOT/RECOVERY"
+  bash "$ROOT/oem_approval_check.sh" RECOVERY DB1 "$HOME_DIR" >"$CASE_DIR/approval-check.out" 2>&1 || exit 94
+  cmp "$RUN_ROOT/RECOVERY/"{recovery_manifest.json,preapply_recovery_manifest.json} || exit 95
+
+  printf 'gewijzigd inventorybewijs\n' >>"$HOME_DIR/inventory/ContentsXML/oraclehomeproperties.xml"
+  bash "$ROOT/oem_approval_check.sh" RECOVERY DB1 "$HOME_DIR" >"$CASE_DIR/recovery-changed.out" 2>&1
+  [[ $? == 20 ]] || exit 96
+  grep -q '^BLOCKED|HOME_RECOVERY_CHANGED|' "$RUN_ROOT/RECOVERY/preapply_findings.psv" || exit 97
+) >"$CASE_DIR/recovery-fixture.out" 2>&1
+rc=$?
+if (( rc != 0 )); then
+  for log in recovery-fixture.out RECOVERY.out RECOVERY.plan.out approval-check.out recovery-changed.out; do
+    if [[ -f "$CASE_DIR/$log" ]]; then tail -10 "$CASE_DIR/$log"; fi
+  done
+fi
+record 'ondertekende OEM approval-check accepteert stabiel recoverybewijs en blokkeert bij echte wijziging' 0 "$rc"
+assert_no_downtime_started 'OEM approval-check test start geen downtime' RECOVERY
+
 # 38-41. Startup vereist rc=0, alleen ORA-32004, juiste PMON en een verse OPEN-status.
 setup_case startupclean; assess R38 >/dev/null; plan R38 >/dev/null; token=$(approval R38)
 guard apply --non-interactive --run-id R38 --approved-manifest "$RUN_ROOT/R38/patch_manifest.json" --approval-token "$token" >"$CASE_DIR/apply.out" 2>&1; record 'startup zonder waarschuwingen' 0 $? "$CASE_DIR/apply.out"

@@ -2,7 +2,12 @@
 set -u
 set -o pipefail
 
-CORE=/mnt/datadomain/software/patches/Linux/oracle-patch-guard/current/project/oem_assess.sh
+TASK_DIR=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || exit 30
+CORE="$TASK_DIR/../project/oem_assess.sh"
+if [[ -L "$TASK_DIR/../project" || ! -f "$CORE" || ! -r "$CORE" || -L "$CORE" ]]; then
+  echo 'OPG_OEM_ASSESS_RESULT|status=FAILED|patch_guard_exit_code=20|oem_exit_code=20|reason=RELEASE_CORE_UNAVAILABLE'
+  exit 20
+fi
 
 /bin/bash "$CORE" "$@"
 rc=$?

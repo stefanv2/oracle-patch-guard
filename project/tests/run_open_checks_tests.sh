@@ -14,6 +14,7 @@ mkdir -p "$HOME_DIR/bin" "$HOME_DIR/dbs" "$HOME_DIR/network/admin" "$HOME_DIR/in
 printf '<HOME/>\n' >"$HOME_DIR/inventory/ContentsXML/oraclehomeproperties.xml"; printf '<INVENTORY/>\n' >"$ORACLE_BASE/oraInventory/ContentsXML/inventory.xml"
 printf 'NAMES.DIRECTORY_PATH=(TNSNAMES)\n' >"$HOME_DIR/network/admin/sqlnet.ora"; printf 'spfile\n' >"$HOME_DIR/dbs/spfileDB1.ora"; printf 'password\n' >"$HOME_DIR/dbs/orapwDB1"
 printf 'db ru\n' >"$PATCH_ROOT/JUL2026/39472050/payload"; printf 'ojvm\n' >"$PATCH_ROOT/JUL2026/39222882/payload"
+printf 'sort order\n' >"$PATCH_ROOT/JUL2026/39472050/Z"; printf 'sort order\n' >"$PATCH_ROOT/JUL2026/39472050/a"
 BASE_IMAGE="$TMP_BASE/LINUX.X64_193000_db_home.zip"; OPATCH_ZIP="$OPATCH_ROOT/p6880880_190000_Linux-x86-64.zip"
 printf 'base image\n' >"$BASE_IMAGE"; printf 'opatch zip\n' >"$OPATCH_ZIP"
 PROCEDURE="$TMP_BASE/oracle_home_rebuild.md"; printf 'Approved rebuild procedure\n' >"$PROCEDURE"; chmod 0640 "$PROCEDURE"
@@ -39,6 +40,34 @@ export RECOVERY_MANIFEST_FILE="$RUN_DIR/preapply_recovery_manifest.json"
 expect_rc 'ongewijzigde rebuild-route is bij pre-apply identiek' 0 bash "$ROOT/checks/check_oracle_home_recovery"
 second_manifest_hash=$(sha256sum "$RECOVERY_MANIFEST_FILE" | awk '{print $1}')
 if [[ "$first_manifest_hash" == "$second_manifest_hash" ]]; then printf 'ok - recovery-identiteit is deterministisch\n'; PASS=$((PASS+1)); else printf 'not ok - recovery-identiteit wijzigde zonder inputwijziging\n'; FAIL=$((FAIL+1)); fi
+
+verify_recovery_tree() (
+  set -e
+  local tree="$PATCH_ROOT/$MONTH/$DB_PATCH" locale_dir="$TMP_BASE/locale"
+  export LC_ALL=C
+  bash "$ROOT/checks/check_oracle_home_recovery" > /dev/null
+  cp "$RECOVERY_MANIFEST_FILE" "$TMP_BASE/stable-recovery.json"
+  mkdir "$locale_dir"
+  if localedef -i en_US -f UTF-8 "$locale_dir/en_US.UTF-8" 2>/dev/null; then
+    LOCPATH="$locale_dir" LC_ALL=en_US.UTF-8 TMPDIR="$tree" bash "$ROOT/checks/check_oracle_home_recovery" >/dev/null
+  else
+    printf 'skip - tweede sorteerlocale ontbreekt; TMPDIR-variant wordt wel getest\n'
+    TMPDIR="$tree" bash "$ROOT/checks/check_oracle_home_recovery" >/dev/null
+  fi
+  cmp "$TMP_BASE/stable-recovery.json" "$RECOVERY_MANIFEST_FILE"
+  printf 'wijziging\n' >>"$tree/payload"
+  bash "$ROOT/checks/check_oracle_home_recovery" >/dev/null
+  python3 - "$TMP_BASE/stable-recovery.json" "$RECOVERY_MANIFEST_FILE" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1]) as source, open(sys.argv[2]) as changed:
+    before, after = json.load(source), json.load(changed)
+assert before.pop('db_ru_tree_sha256') != after.pop('db_ru_tree_sha256')
+assert before == after
+PY
+)
+expect_rc 'recoveryhash blijft gelijk bij andere locale en TMPDIR; echte mediawijziging verandert alleen de RU-hash' 0 verify_recovery_tree
 
 # Pilot05f: voer de echte RMAN-checkfuncties uit met gecontroleerde binaries.
 SBT_LIBRARY="$TMP_BASE/libddobk.so"; printf 'fixture library\n' >"$SBT_LIBRARY"
@@ -187,7 +216,8 @@ unset OPG_PRECHECK_COMPLETED_RUN_ID OPG_PRECHECK_COMPLETED_WINDOW_ID
 export OPG_WINDOW_BINDING_MODE=formal OPG_CHECK_PHASE=preapply
 mv "$WINDOW.saved" "$WINDOW"
 
-ENV_CAPTURE="$TMP_BASE/capture_backup_expectations"
+ENV_CAPTURE="$TMP_BASE/site/project/checks/capture_backup_expectations"
+mkdir -p "${ENV_CAPTURE%/*}"
 cat >"$ENV_CAPTURE" <<'EOF'
 #!/usr/bin/env bash
 printf 'SBT=%s\nHOST=%s\nUNIT=%s\n' "$EXPECTED_SBT_LIBRARY" "$EXPECTED_BACKUP_HOST" "$EXPECTED_STORAGE_UNIT"
@@ -199,6 +229,7 @@ chmod 0755 "$ENV_CAPTURE"
   EXPECTED_BACKUP_HOST=backup.example
   EXPECTED_STORAGE_UNIT=/example-backups
   OPG_TEST_MODE=0
+  SCRIPT_DIR="$ROOT"
   RUN_DIR="$TMP_BASE/config-export"
   mkdir -p "$RUN_DIR"
   opg_run_capture() { local label=$1 output=$2; shift 2; "$@" >"$output" 2>&1; }
@@ -212,11 +243,58 @@ grep -Fxq 'HOST=backup.example' "$TMP_BASE/config-export/backup.txt" || export_r
 grep -Fxq 'UNIT=/example-backups' "$TMP_BASE/config-export/backup.txt" || export_rc=97
 if [[ $export_rc -eq 0 ]]; then printf 'ok - root-configured RMAN-verwachtingen bereiken externe backupcheck\n'; PASS=$((PASS+1)); else printf 'not ok - RMAN-configexport ontbreekt (actual=%s)\n' "$export_rc"; FAIL=$((FAIL+1)); fi
 
+verify_check_routing() (
+  set -e
+  SCRIPT_DIR="$ROOT" OPG_ROOT="$TMP_BASE/candidate" RUN_DIR="$TMP_BASE/check-routing" OPG_TEST_MODE=0
+  mkdir "$RUN_DIR"
+  opg_run_capture() { printf '%s\n' "$3" >"$2"; }
+  # shellcheck source=/dev/null
+  source <(sed -n '/^run_optional_check() {/,/^}/p' "$ROOT/patchGD_guard.sh")
+  run_optional_check window "$OPG_ROOT/current/project/checks/check_maintenance_window" true
+  grep -Fxq "$SCRIPT_DIR/checks/check_maintenance_window" "$RUN_DIR/window.txt"
+  local rejected=0
+  run_optional_check window "$TMP_BASE/old/current/project/checks/check_maintenance_window" true || rejected=$?
+  [[ "$rejected" == 3 ]]
+  grep -Fxq CHECK_RELEASE_MISMATCH "$RUN_DIR/window.txt"
+)
+expect_rc 'klassieke current-hook blijft binnen de lopende release; een andere release wordt geweigerd' 0 verify_check_routing
+
 example_rc=0
 grep -q '^EXPECTED_SBT_LIBRARY=$' "$ROOT/patchGD_guard.conf.example" || example_rc=99
 grep -q '^EXPECTED_BACKUP_HOST=$' "$ROOT/patchGD_guard.conf.example" || example_rc=98
 grep -q '^EXPECTED_STORAGE_UNIT=$' "$ROOT/patchGD_guard.conf.example" || example_rc=97
 if [[ $example_rc -eq 0 ]]; then printf 'ok - publiek configvoorbeeld biedt uitsluitend lege RMAN-sitewaarden\n'; PASS=$((PASS+1)); else printf 'not ok - generieke RMAN-configinterface ontbreekt (actual=%s)\n' "$example_rc"; FAIL=$((FAIL+1)); fi
+
+exercise_window_writer() (
+  set -e
+  local fixture="$TMP_BASE/window-writer" instant
+  mkdir -p "$fixture/bin"
+  export WINDOW_FIXTURE="$fixture/window.conf" PATH="$fixture/bin:$PATH" TZ=Europe/Amsterdam
+  export MAINTENANCE_WINDOW_MANIFEST="$WINDOW_FIXTURE" OPG_CHECK_PHASE=preapply OPG_WINDOW_BINDING_MODE=formal
+  HOST_NAME=$(hostname -f)
+  export HOST_NAME RUN_ID=WINDOW-TEST
+  cat >"$fixture/bin/date" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == +%s ]]; then printf '%s\n' "$OPG_NOW_EPOCH_OVERRIDE"; exit 0; fi
+if [[ "$1" == --iso-8601=seconds ]]; then printf '2026-12-03T14:52:54+0100\n'; exit 0; fi
+exec /usr/bin/date "$@"
+EOF
+  cat >"$fixture/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1:$2:${@: -1}" == '-n:install:/etc/oracle-patch-guard/maintenance_window.conf' ]] || exit 99
+cp -- "${@: -2:1}" "$WINDOW_FIXTURE"
+chmod 0640 "$WINDOW_FIXTURE"
+EOF
+  chmod 0755 "$fixture/bin/"*
+  for instant in '2026-01-03T14:52:54+01:00' '2026-07-03T14:52:54+02:00' '2026-03-29T01:30:00+01:00'; do
+    OPG_NOW_EPOCH_OVERRIDE=$(/usr/bin/date -d "$instant" +%s)
+    export OPG_NOW_EPOCH_OVERRIDE
+    bash "$ROOT/../oem-tasks/opg_create_window.sh" "$RUN_ID" "$TARGET_ORACLE_HOME"
+    grep -Fx "start=$(/usr/bin/date -u -d "@$OPG_NOW_EPOCH_OVERRIDE" '+%Y-%m-%dT%H:%M:%SZ')" "$WINDOW_FIXTURE"
+    bash "$ROOT/checks/check_maintenance_window" | grep -q '^READY: .*remaining_minutes=360 '
+  done
+)
+expect_rc 'CREATE-WINDOW schrijft UTC die de echte validator accepteert in CET, CEST en bij zomertijdwisseling' 0 exercise_window_writer
 
 printf '\nResultaat open checks: %s geslaagd, %s mislukt\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

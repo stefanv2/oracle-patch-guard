@@ -139,7 +139,7 @@ run_bootstrap; rc=$?
 grep -Fq 'Active Oracle Home-helper ontbreekt of is onveilig' "$OUT" || rc=99
 mv -- "$BASE/opg_active_home.saved" "$active_home_helper"
 record 'bootstrap weigert een release zonder Active Oracle Home-helper' 30 "$rc"
-OPG_PREPARE_TEST_ROOT=$BASE bash "$ROOT/oem-tasks/opg_prepare_host.sh" >"$OUT" 2>&1
+OPG_PREPARE_TEST_ROOT=$BASE bash "$FIXTURE_ROOT/oem-tasks/opg_prepare_host.sh" >"$OUT" 2>&1
 record 'latere PREPARE valideert bootstrap zonder sudo install' 0 $?
 [[ "$FIXTURE_ROOT" == */current && "$CONFIG_SOURCE" == "${FIXTURE_ROOT%/current}/config/patchGD_guard.conf" && ! -e "$FIXTURE_ROOT/config/patchGD_guard.conf" ]]
 record 'BASE eindigt op current en runtimeconfig komt uitsluitend uit parent/config' 0 $?
@@ -297,7 +297,7 @@ mv "$BASE/procedure.saved" "$CENTRAL_OPG_ROOT/config/oracle_home_rebuild.md"
 write_valid_config
 missing_tool_bin=$BASE/missing-tool-bin
 mkdir "$missing_tool_bin"
-for cmd in bash python3 openssl sudo flock timeout sha256sum stat readlink realpath mktemp \
+for cmd in bash python3 openssl sudo flock timeout sha256sum stat readlink realpath mktemp runuser \
            install cmp mv rm chown chmod awk grep sed cut head tail tr sort find xargs \
            pgrep df du date hostname id getent unzip cp cat sync; do
   ln -s "$(command -v "$cmd")" "$missing_tool_bin/$cmd"
@@ -320,7 +320,7 @@ printf 'BACKUP_CHECK_COMMAND=""\nDATAGUARD_CHECK_COMMAND=\n' >>"$CONFIG_SOURCE"
 run_bootstrap
 record 'bestaande host blijft bruikbaar met optionele hooks ongeconfigureerd' 0 $?
 printf '\n# central config changed\n' >>"$CONFIG_SOURCE"
-OPG_PREPARE_TEST_ROOT=$BASE bash "$ROOT/oem-tasks/opg_prepare_host.sh" >"$OUT" 2>&1; rc=$?
+OPG_PREPARE_TEST_ROOT=$BASE bash "$FIXTURE_ROOT/oem-tasks/opg_prepare_host.sh" >"$OUT" 2>&1; rc=$?
 cmp -s "$CONFIG_SOURCE" "$CONFIG_TARGET" && rc=99
 record 'PREPARE weigert centrale drift zonder lokale config te vervangen' 20 "$rc"
 
@@ -443,6 +443,10 @@ cat >"$ACTIVE_BIN/runuser" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 root=$OPG_BOOTSTRAP_TEST_ROOT
+if [[ $# == 6 && "$1 $2 $3 $4" == '-u root -- /bin/test' &&
+      ( "$5" == -x || "$5" == -r ) && "$6" == "$root/base/config"* ]]; then
+    exec /bin/test "$5" "$6"
+fi
 [[ $# == 10 && "$1 $2 $3" == '-u nobody --' && "$4 $5 $6 $7 $8" == "$root/usr/bin/sudo -n -u root --" &&
    "$9" == "$root/usr/local/sbin/opg_active_home_inspect" && "${10}" == visibility ]]
 if [[ ${FIXTURE_VISIBILITY:-ready} == refused ]]; then exit 30; fi
@@ -546,7 +550,7 @@ run_privileged_bootstrap
 record 'onveilig bestaand doelbestand wordt geweigerd' 30 $?
 chmod 0644 "$ACTIVE_SCANNER"
 
-OPG_PREPARE_TEST_ROOT=$BASE bash "$ROOT/oem-tasks/opg_prepare_host.sh" >"$OUT" 2>&1
+OPG_PREPARE_TEST_ROOT=$BASE bash "$FIXTURE_ROOT/oem-tasks/opg_prepare_host.sh" >"$OUT" 2>&1
 record 'ongewijzigde PREPARE accepteert de geïnstalleerde privileged config' 0 $?
 
 printf '\nBootstrap results: %d passed, %d failed\n' "$PASS" "$FAIL"

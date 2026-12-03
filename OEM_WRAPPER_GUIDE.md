@@ -115,6 +115,52 @@ runcontext maken/hergebruiken/valideren volgens de bestaande lifecycle-regels.
 AIDE blijft een toekomstige operationele follow-up na installatie of Oracle
 Home-mutatie volgens sitebeleid; deze wijziging automatiseert geen baseline-update.
 
+### Configuratiekandidaat voor een afzonderlijke deploymentroot
+
+Gebruik een nieuwe beheerde deploymentroot en een goedgekeurde siteconfig met
+de beoogde media-, approval-, run- en lockpaden. Het releasegereedschap leidt
+`OPG_ROOT` en de paden van meegeleverde checks af uit de gekozen deploymentroot.
+Externe hooks, overige sitepaden en veiligheidsinstellingen blijven uit het
+invoerbestand komen. Valideer de kandidaat vóór publicatie. Voorbeeld voor
+een beheerder die een nieuwe configdirectory inricht:
+
+```bash
+set -euo pipefail
+# Bestaande waarden: ACCEPT_ROOT, RELEASE en APPROVED_SITE_CONFIG.
+candidate=$(mktemp)
+bash "$RELEASE/tools/opg_prepare_bootstrap_config.sh" \
+  "$ACCEPT_ROOT" "$APPROVED_SITE_CONFIG" >"$candidate"
+bash -n "$candidate"
+install -d -o root -g oinstall -m 0750 "$ACCEPT_ROOT/config"
+install -o root -g oinstall -m 0640 "$candidate" "$ACCEPT_ROOT/config/patchGD_guard.conf"
+rm -- "$candidate"
+```
+
+Plaats de goedgekeurde publieke sleutel en herstelprocedure eveneens als
+`root:oinstall 0640`. Plaats cycle- en hostbindingbestanden volgens hun bestaande
+contract. BOOTSTRAP controleert vóór lokale installatie of `oracle` de
+configdirectory kan doorlopen en de drie bronbestanden kan lezen, terwijl de
+directory en bestanden door root worden beheerd. Publiceer of wijzig deze
+bestanden alleen in de beoogde deploymentroot. `OPG_BOOTSTRAP_BASE` verplaatst
+de vaste lokale installatiedoelen op de host niet.
+
+Controleer vóór gebruik van de lokale media-stage ook de bovenliggende
+directories van `/u01/stage`. Een schrijfbare `/u01` kan vervanging van de
+stage-directory mogelijk maken ondanks veilige eigen rechten op `/u01/stage`.
+Behandel zo'n host als ongeschikt voor de praktijkacceptatie totdat de stage
+onder een door root beheerste, voor `oracle` niet-schrijfbare padketen ligt.
+
+### Run na een handmatige patch buiten OPG
+
+Leg de afgebroken OPG-run en de handmatige uitvoering apart vast in het
+change-dossier. Bewaar context, approvals en evidence van de OPG-run. Leg
+binary-inventory, SQL-patchregistratie en de invalid-objectcontrole vast voordat
+de handmatige uitvoering administratief wordt afgesloten. Gebruik geen OPG
+`publish-completion` voor die uitvoering. Een geblokkeerde `approval-check` kan
+de formele run op `03_PLAN_GENERATED` laten staan. `new-run` sluit die state niet
+af. Leg een dergelijke context voor aan de lifecyclebeheerder en laat de run
+staan zolang er geen goedgekeurde afsluitroute beschikbaar is.
+
 ### Privileged Active Home via BOOTSTRAP
 
 De opt-in is `ACTIVE_HOME_INSPECTION_MODE=privileged` in de bestaande centrale

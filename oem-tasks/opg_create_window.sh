@@ -8,9 +8,11 @@ CHANGE_ID=${3:-OEM-PATCH-GUARD}
 
 WINDOW=/etc/oracle-patch-guard/maintenance_window.conf
 TMP=$(mktemp /tmp/opg-maintenance-window.XXXXXX)
+trap 'rm -f -- "$TMP"' EXIT
 
-START=$(date --iso-8601=seconds)
-END=$(date --iso-8601=seconds -d '+6 hours')
+NOW=$(date +%s)
+START=$(date -u -d "@$NOW" '+%Y-%m-%dT%H:%M:%SZ')
+END=$(date -u -d "@$((NOW + 6 * 3600))" '+%Y-%m-%dT%H:%M:%SZ')
 
 cat > "$TMP" <<EOW
 hostname=$(hostname -f)
@@ -24,8 +26,6 @@ EOW
 
 sudo -n install -o root -g oinstall -m 0640 \
   "$TMP" "$WINDOW"
-
-rm -f "$TMP"
 
 echo "OPG_WINDOW|host=$(hostname -f)|run_id=$RUN_ID|start=$START|end=$END"
 echo "OPG_WINDOW_RESULT|host=$(hostname -f)|status=READY|exit_code=0"
