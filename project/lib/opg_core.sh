@@ -533,13 +533,22 @@ opg_release_lock() {
 }
 
 opg_acquire_media_lock() {
-  local lock_dir lock_file owner group mode
+  local lock_dir lock_file owner group mode directory=/ component identity
+  local -a components
   [[ ${LOCAL_MEDIA_MODE:-disabled} == required ]] || return 0
   [[ -n ${MEDIA_LOCK_FD:-} ]] && return 0
   if [[ ${OPG_TEST_MODE:-0} == 1 ]]; then
     return 0
   fi
   command -v flock >/dev/null 2>&1 || return "$EXIT_BLOCKED"
+  IFS=/ read -r -a components <<<"${LOCAL_STAGE_ROOT#/}"
+  for component in '' "${components[@]}"; do
+    if [[ -n "$component" ]]; then directory="${directory%/}/$component"; fi
+    [[ -d "$directory" && ! -L "$directory" ]] || return "$EXIT_BLOCKED"
+    identity=$(stat -c '%u:%a' -- "$directory" 2>/dev/null) || return "$EXIT_BLOCKED"
+    mode=${identity#*:}
+    [[ "$identity" =~ ^0:[0-7]{3,4}$ ]] && (( (8#$mode & 0022) == 0 )) || return "$EXIT_BLOCKED"
+  done
   lock_dir="${LOCAL_STAGE_ROOT}/.locks"
   lock_file="${lock_dir}/media-stage.lock"
   [[ -d "$lock_dir" && ! -L "$lock_dir" && -f "$lock_file" && ! -L "$lock_file" ]] || return "$EXIT_BLOCKED"

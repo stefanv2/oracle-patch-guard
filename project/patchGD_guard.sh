@@ -120,7 +120,7 @@ HOME_REBUILD_MIN_FREE_MB=30720
 MAINTENANCE_WINDOW_MANIFEST=
 APPROVAL_PUBLIC_KEY=
 LOCAL_MEDIA_MODE=disabled
-LOCAL_STAGE_ROOT=/u01/stage/oracle-patch-guard
+LOCAL_STAGE_ROOT=/var/lib/oracle-patch-guard/stage
 MEDIA_STAGE_HELPER=/usr/local/sbin/opg_media_stage_root.sh
 ALLOW_TEST_MODE=false
 DEFAULT_DB_PATCH=39472050
@@ -172,7 +172,10 @@ if [[ ${OPG_TEST_MODE:-0} == 1 ]]; then
   LOCAL_STAGE_ROOT=${OPG_TEST_LOCAL_STAGE_ROOT:-$LOCAL_STAGE_ROOT}
   MEDIA_STAGE_HELPER=${OPG_TEST_MEDIA_STAGE_HELPER:-$MEDIA_STAGE_HELPER}
 else
-  LOCAL_STAGE_ROOT=/u01/stage/oracle-patch-guard
+  case "$LOCAL_STAGE_ROOT" in
+    /var/lib/oracle-patch-guard/stage|/u01/stage/oracle-patch-guard) ;;
+    *) printf 'LOCAL_STAGE_ROOT is geen toegestane vaste stage-root.\n' >&2; exit "$EXIT_INVALID_PARAMS" ;;
+  esac
   MEDIA_STAGE_HELPER=/usr/local/sbin/opg_media_stage_root.sh
 fi
 [[ "$LOCAL_MEDIA_MODE" == disabled || "$LOCAL_MEDIA_MODE" == required ]] || { printf 'LOCAL_MEDIA_MODE moet disabled of required zijn.\n' >&2; exit "$EXIT_INVALID_PARAMS"; }
@@ -1757,13 +1760,15 @@ verify_static_context_unchanged() {
   stored_ojvm_hash=$(opg_get_json_string "${RUN_DIR}/patch_manifest.json" ojvm_patch_tree_sha256)
   stored_zip_hash=$(opg_get_json_string "${RUN_DIR}/patch_manifest.json" opatch_zip_sha256)
   if [[ "$LOCAL_MEDIA_MODE" == required ]]; then
-    local stored_media_mode stored_identity stored_artifact stored_key stored_format
+    local stored_media_mode stored_stage_root stored_identity stored_artifact stored_key stored_format
     stored_media_mode=$(opg_get_json_string "${RUN_DIR}/patch_manifest.json" media_mode)
+    stored_stage_root=$(opg_get_json_string "${RUN_DIR}/patch_manifest.json" local_stage_root)
     stored_identity=$(opg_get_json_string "${RUN_DIR}/patch_manifest.json" local_media_identity)
     stored_artifact=$(opg_get_json_string "${RUN_DIR}/patch_manifest.json" artifact_manifest_sha256)
     stored_key=$(opg_get_json_string "${RUN_DIR}/patch_manifest.json" artifact_signing_key_sha256)
     stored_format=$(opg_get_json_string "${RUN_DIR}/patch_manifest.json" tree_hash_format)
     [[ "$stored_media_mode" == LOCAL_IMMUTABLE_V2 ]] || return 1
+    [[ "$stored_stage_root" == "$LOCAL_STAGE_ROOT" ]] || { opg_log ERROR 'STATIC_CONTEXT_MISMATCH|check=local_stage_root'; return 1; }
     initialize_local_media || return 1
     [[ "$stored_identity" == "$LOCAL_MEDIA_IDENTITY" && "$stored_artifact" == "$LOCAL_ARTIFACT_MANIFEST_SHA256" && "$stored_key" == "$LOCAL_ARTIFACT_KEY_SHA256" && "$stored_format" == "$LOCAL_TREE_HASH_FORMAT" ]] || return 1
     current_db_hash=$LOCAL_DB_TREE_SHA256; current_ojvm_hash=$LOCAL_OJVM_TREE_SHA256; current_zip_hash=$LOCAL_OPATCH_ZIP_SHA256

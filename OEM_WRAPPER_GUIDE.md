@@ -73,11 +73,12 @@ Bootstrap installeert of valideert:
 | `/var/lib/oracle-patch-guard` en `stage-cleanup` | `root:oinstall 0750`; geen `current_run.json` aangemaakt |
 | Geconfigureerde `RUN_ROOT` | `oracle:oinstall 0750` |
 | Geconfigureerde `LOCK_ROOT` | `root:oinstall 2770` |
-| `/u01/stage` | `root:root 0755` |
-| `/u01/stage/oracle-patch-guard`, `.locks`, `incoming`, `ready`, `purging` | `root:oinstall 0750` |
+| Stageroot `/var/lib/oracle-patch-guard/stage`, `.locks`, `incoming`, `ready`, `purging` | `root:oinstall 0750` |
+| Bestaande legacy-inrichting `/u01/stage` en `/u01/stage/oracle-patch-guard` | Respectievelijk `root:root 0755` en `root:oinstall 0750`, alleen bij een veilige volledige padketen |
 | `.locks/media-stage.lock` | `root:oinstall 0640` |
 
-De Oracle-gebruiker/groep en `/u01` moeten al bestaan. Bootstrap controleert
+De Oracle-gebruiker/groep moeten al bestaan. De legacy-stage vereist ook
+een bestaande veilige `/u01`. Bootstrap controleert
 Bash, Python 3.6+ met standaardmodules, OpenSSL, sudo/visudo, flock, timeout,
 unzip/zipinfo en de gebruikte reguliere filesystem/proces-tools. Hij installeert
 geen OS-packages en repareert geen Oracle-configuratie. De centrale cyclepointer,
@@ -120,6 +121,7 @@ Home-mutatie volgens sitebeleid; deze wijziging automatiseert geen baseline-upda
 Gebruik een nieuwe beheerde deploymentroot en een goedgekeurde siteconfig met
 de beoogde media-, approval-, run- en lockpaden. Het releasegereedschap leidt
 `OPG_ROOT` en de paden van meegeleverde checks af uit de gekozen deploymentroot.
+Het selecteert `/var/lib/oracle-patch-guard/stage` voor de nieuwe deployment.
 Externe hooks, overige sitepaden en veiligheidsinstellingen blijven uit het
 invoerbestand komen. Valideer de kandidaat vóór publicatie. Voorbeeld voor
 een beheerder die een nieuwe configdirectory inricht:
@@ -144,11 +146,22 @@ directory en bestanden door root worden beheerd. Publiceer of wijzig deze
 bestanden alleen in de beoogde deploymentroot. `OPG_BOOTSTRAP_BASE` verplaatst
 de vaste lokale installatiedoelen op de host niet.
 
-Controleer vóór gebruik van de lokale media-stage ook de bovenliggende
-directories van `/u01/stage`. Een schrijfbare `/u01` kan vervanging van de
-stage-directory mogelijk maken ondanks veilige eigen rechten op `/u01/stage`.
-Behandel zo'n host als ongeschikt voor de praktijkacceptatie totdat de stage
-onder een door root beheerste, voor `oracle` niet-schrijfbare padketen ligt.
+De volledige padketen van `/` tot de gekozen stage moet uit echte,
+root-owned directories bestaan zonder groeps- of wereldschrijfrechten.
+Een door `oracle` beheerde `/u01` maakt het legacy-pad ongeschikt. Gebruik
+op zo'n host de stage onder `/var/lib/oracle-patch-guard`. Controleer vóór
+acceptatie de beschikbare ruimte en inodes (`df -Pk` en `df -Pi` op het
+doelfilesystem). STAGE-MEDIA herhaalt de capaciteitscheck voor de ZIP's,
+extractie en marge. Gebruik een lokaal filesystem met POSIX-permissies,
+`flock`, atomische rename en fsync. Een beheerd lokaal mountpoint op het
+vaste stagepad is mogelijk. Houd `incoming`, `ready` en `purging` op hetzelfde
+filesystem en controleer SELinux Enforcing tijdens de hostacceptatie.
+
+Het stagepad maakt deel uit van het ondertekende runmanifest. Behoud de
+stageconfiguratie voor bestaande runs. Voor een installatie op het nieuwe
+pad gebruik je een nieuwe run en staging vanuit de ondertekende bronmedia.
+Behandel een bestaande, nog niet afgesloten context via de lifecyclebeheerder
+voordat je op die host van stagepad wisselt.
 
 ### Run na een handmatige patch buiten OPG
 

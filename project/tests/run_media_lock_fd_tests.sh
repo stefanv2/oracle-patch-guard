@@ -98,5 +98,34 @@ run_non_external_case() {
 run_non_external_case dry_run
 run_non_external_case mock
 
+check_media_lock_path() (
+  set -e
+  local parent="$TMP_BASE/stage-parent" rc=0
+  LOCAL_MEDIA_MODE=required
+  LOCAL_STAGE_ROOT="$parent/stage"
+  mkdir -p "$LOCAL_STAGE_ROOT/.locks"
+  chmod 0750 "$LOCAL_STAGE_ROOT/.locks"
+  : >"$LOCAL_STAGE_ROOT/.locks/media-stage.lock"
+  chmod 0640 "$LOCAL_STAGE_ROOT/.locks/media-stage.lock"
+  # Model root-owned system ancestors and use the real modes on our fixture.
+  stat() {
+    local path=${@: -1}
+    case "$2" in
+      %u:%a) if [[ "$path" == / || "$path" == /tmp ]]; then printf '0:755\n'; else printf '0:%s\n' "$(command stat -c '%a' -- "$path")"; fi ;;
+      %U) printf 'root\n' ;;
+      %G) printf 'oinstall\n' ;;
+      *) command stat "$@" ;;
+    esac
+  }
+  opg_acquire_media_lock
+  [[ -n "$MEDIA_LOCK_FD" ]]
+  opg_release_media_lock
+  chmod 0775 "$parent"
+  opg_acquire_media_lock || rc=$?
+  [[ $rc -eq $EXIT_BLOCKED && -z ${MEDIA_LOCK_FD:-} ]]
+)
+check_media_lock_path
+record 'core neemt geen media-lock via een schrijfbare bovenliggende directory' "$?"
+
 printf '\nMedia lock FD results: %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

@@ -30,7 +30,8 @@ SAFE_RUN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 SAFE_SID = re.compile(r"^[A-Za-z0-9_#$]+$")
 SAFE_ISO = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
 FORMAT = "OPG_TREE_HASH_V2"
-TRUSTED_STAGE_ANCHOR = Path("/u01/stage")
+LEGACY_STAGE_ROOT = Path("/u01/stage/oracle-patch-guard")
+MANAGED_STAGE_ROOT = Path("/var/lib/oracle-patch-guard/stage")
 
 
 def die(code, message):
@@ -381,10 +382,10 @@ def secure_directory(path, gid):
     os.chmod(path, 0o750)
 
 
-def stage_anchor():
+def stage_scope():
     if os.environ.get("OPG_MEDIA_TEST_MODE") == "1":
-        return Path(os.environ["OPG_MEDIA_TEST_ROOT"]) / "u01/stage"
-    return TRUSTED_STAGE_ANCHOR
+        return Path(os.environ.get("OPG_MEDIA_TEST_ROOT", ""))
+    return Path("/")
 
 
 def stage_security_ids(gid):
@@ -427,24 +428,30 @@ def validate_stage_acl(path, oracle_uid, oracle_groups):
 
 
 def validate_local_parents(local):
-    anchor = stage_anchor()
+    scope = stage_scope()
     gid = roots()[4]
     expected_owner, oracle_uid, oracle_groups = stage_security_ids(gid)
+    legacy = scope / LEGACY_STAGE_ROOT.relative_to("/")
+    managed = scope / MANAGED_STAGE_ROOT.relative_to("/")
+    if local not in (legacy, managed):
+        die(EXIT_BLOCKED, "niet-toegestane lokale stage-root")
     anchor_gid = os.getgid() if os.environ.get("OPG_MEDIA_TEST_MODE") == "1" else 0
-    if local != anchor / "oracle-patch-guard":
-        die(EXIT_BLOCKED, "lokale stage-root ligt niet direct onder de trusted stage anchor")
-
-    current = anchor
-    while True:
-        info = current.lstat()
-        expected_mode = 0o755 if current == anchor else 0o750
-        expected_gid = anchor_gid if current == anchor else gid
-        if (not stat.S_ISDIR(info.st_mode) or current.is_symlink() or info.st_uid != expected_owner or
-                info.st_gid != expected_gid or stat.S_IMODE(info.st_mode) != expected_mode):
-            die(EXIT_BLOCKED, f"trusted lokale stage-directory heeft onveilige owner/mode/type: {current}")
-        validate_stage_acl(current, oracle_uid, oracle_groups)
-        if current == local: break
-        current = current / "oracle-patch-guard"
+    exact = {local: (gid, 0o750), local.parent: (anchor_gid, 0o755) if local == legacy else (gid, 0o750)}
+    # Validate outside in. Once an ancestor passes, an unprivileged user cannot
+    # replace the next directory entry between inspection and use.
+    chain = [scope]
+    for component in local.relative_to(scope).parts:
+        chain.append(chain[-1] / component)
+    for path in chain:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            die(EXIT_BLOCKED, f"lokale stage-directory ontbreekt: {path}")
+        mode = stat.S_IMODE(info.st_mode)
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != expected_owner or mode & 0o022 or
+                (path in exact and (info.st_gid, mode) != exact[path])):
+            die(EXIT_BLOCKED, f"lokale stage-directory heeft onveilige owner/mode/type: {path}")
+        validate_stage_acl(path, oracle_uid, oracle_groups)
 
 
 def verify_stage_permissions(stage, pointer, gid):
@@ -480,8 +487,12 @@ def roots():
         if not re.fullmatch(r"/tmp/opg-media-stage-tests\.[A-Za-z0-9._-]+", base):
             die(70, "ongeldige testroot")
         p = Path(base)
+        stage = {"legacy": LEGACY_STAGE_ROOT, "managed": MANAGED_STAGE_ROOT}.get(
+            os.environ.get("OPG_MEDIA_TEST_STAGE_LAYOUT", "legacy"))
+        if stage is None:
+            die(70, "ongeldige stage-layout voor fixture")
         return (p / "central", p / "central/oracle-patch-guard",
-                p / "u01/stage/oracle-patch-guard", p / "public.pem", os.getgid())
+                p / stage.relative_to("/"), p / "public.pem", os.getgid())
     import grp
     config_path = Path("/etc/oracle-patch-guard/patchGD_guard.conf")
     try:
@@ -509,6 +520,8 @@ def roots():
     missing = wanted - values.keys()
     if missing:
         die(EXIT_BLOCKED, f"verplichte runtimepaden ontbreken: {','.join(sorted(missing))}")
+    if values["LOCAL_STAGE_ROOT"] not in (str(LEGACY_STAGE_ROOT), str(MANAGED_STAGE_ROOT)):
+        die(EXIT_BLOCKED, "niet-toegestane lokale stage-root")
     return (Path(values["PATCH_ROOT"]), Path(values["OPG_ROOT"]),
             Path(values["LOCAL_STAGE_ROOT"]), Path(values["APPROVAL_PUBLIC_KEY"]),
             grp.getgrnam("oinstall").gr_gid)
@@ -670,10 +683,6 @@ def stage_active_cycle():
     central, local, public_key, gid, cycle, cycle_dir, conf, manifest_bytes, signature_bytes, identity, artifacts = load_inputs()
     ready_cycle = local / "ready" / cycle
     final = ready_cycle / identity
-    anchor = stage_anchor()
-    if anchor.is_symlink() or not anchor.is_dir():
-        die(EXIT_BLOCKED, f"trusted stage anchor ontbreekt of is een symlink: {anchor}")
-    local.mkdir(exist_ok=True, mode=0o750)
     validate_local_parents(local)
     (local / "incoming").mkdir(mode=0o750, exist_ok=True)
     ready_cycle.mkdir(parents=True, exist_ok=True, mode=0o750)
@@ -1095,6 +1104,7 @@ def purge_run(run_id):
 def verify_purged_run(run_id):
     if not SAFE_RUN.fullmatch(run_id):
         die(70, "ongeldige RUN_ID")
+    validate_local_parents(roots()[2])
     _, _, context_root = lifecycle_roots()
     expected_owner = os.getuid() if os.environ.get("OPG_MEDIA_TEST_MODE") == "1" else 0
     record, _ = lifecycle_json(context_root / "stage-cleanup" / f"{run_id}.json", expected_owner)

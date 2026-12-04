@@ -14,8 +14,6 @@ if [[ ${OPG_BOOTSTRAP_TEST_MODE:-0} == 1 ]]; then
     DST_CONTEXT="$TEST_ROOT/usr/local/sbin/opg_context_root.sh"
     DST_MEDIA_SH="$TEST_ROOT/usr/local/sbin/opg_media_stage_root.sh"
     DST_MEDIA_PY="$TEST_ROOT/usr/local/libexec/opg_media_stage_root.py"
-    STAGE_ANCHOR="$TEST_ROOT/u01/stage"
-    STAGE_ROOT="$TEST_ROOT/u01/stage/oracle-patch-guard"
     SUDOERS_DST="$TEST_ROOT/etc/sudoers.d/oracle-patch-guard-context"
     CONFIG_DST="$TEST_ROOT/etc/oracle-patch-guard/patchGD_guard.conf"
     CONTEXT_ROOT="$TEST_ROOT/var/lib/oracle-patch-guard"
@@ -31,8 +29,6 @@ else
     DST_CONTEXT=/usr/local/sbin/opg_context_root.sh
     DST_MEDIA_SH=/usr/local/sbin/opg_media_stage_root.sh
     DST_MEDIA_PY=/usr/local/libexec/opg_media_stage_root.py
-    STAGE_ANCHOR=/u01/stage
-    STAGE_ROOT=/u01/stage/oracle-patch-guard
     SUDOERS_DST=/etc/sudoers.d/oracle-patch-guard-context
     CONFIG_DST=/etc/oracle-patch-guard/patchGD_guard.conf
     CONTEXT_ROOT=/var/lib/oracle-patch-guard
@@ -101,6 +97,21 @@ validate_prepare_sources() {
             fi
         done
     fi
+}
+
+validate_stage_ancestors() {
+    local directory=${ACTIVE_ROOT:-/} relative component identity mode
+    local -a components
+    relative=${1#"$directory"}
+    IFS=/ read -r -a components <<<"${relative#/}"
+    for component in '' "${components[@]}"; do
+        if [[ -n "$component" ]]; then directory="${directory%/}/$component"; fi
+        [[ -d "$directory" && ! -L "$directory" ]] || fail "stage-parent ontbreekt of is een symlink: $directory"
+        identity=$(stat -c '%u:%a' -- "$directory") || fail "stage-parentmetadata onleesbaar: $directory"
+        mode=${identity#*:}
+        [[ "$identity" =~ ^0:[0-7]{3,4}$ ]] && (( (8#$mode & 0022) == 0 )) ||
+            fail "onveilige stage-parent owner/mode: $directory"
+    done
 }
 
 cleanup() {
@@ -392,7 +403,13 @@ validate_config_candidate() {
     done
     [[ ${CONFIG_VALUES[LOCAL_MEDIA_MODE]:-} == required ]] || fail "LOCAL_MEDIA_MODE=required ontbreekt"
     [[ ${CONFIG_VALUES[OPG_ROOT]} == "$OPG_ROOT" ]] || fail "OPG_ROOT wijkt af van bootstrap-release"
-    [[ ${CONFIG_VALUES[LOCAL_STAGE_ROOT]} == "$STAGE_ROOT" ]] || fail "LOCAL_STAGE_ROOT wijkt af van vaste stage-root"
+    STAGE_ROOT=${CONFIG_VALUES[LOCAL_STAGE_ROOT]}
+    case "$STAGE_ROOT" in
+        "$ACTIVE_ROOT/u01/stage/oracle-patch-guard") STAGE_ANCHOR_GROUP=$PRIVILEGED_GROUP; STAGE_ANCHOR_MODE=755 ;;
+        "$ACTIVE_ROOT/var/lib/oracle-patch-guard/stage") STAGE_ANCHOR_GROUP=$STAGE_GROUP; STAGE_ANCHOR_MODE=750 ;;
+        *) fail "LOCAL_STAGE_ROOT is geen toegestane vaste stage-root" ;;
+    esac
+    STAGE_ANCHOR=${STAGE_ROOT%/*}
     [[ ${CONFIG_VALUES[MEDIA_STAGE_HELPER]} == "$DST_MEDIA_SH" ]] || fail "MEDIA_STAGE_HELPER wijkt af van geïnstalleerde helper"
     [[ ${CONFIG_VALUES[APPROVAL_PUBLIC_KEY]} == "$KEY_DST" ]] || fail "APPROVAL_PUBLIC_KEY wijkt af van bootstrap-doel"
     [[ ${CONFIG_VALUES[HOME_RECOVERY_PROCEDURE]} == "$PROCEDURE_DST" ]] || fail "HOME_RECOVERY_PROCEDURE wijkt af van bootstrap-doel"
@@ -555,11 +572,12 @@ validate_existing_directory() {
             || fail "onjuiste owner/mode voor directory: $target"
     fi
 }
+validate_stage_ancestors "${STAGE_ANCHOR%/*}"
 for spec in "$LOG_ROOT|${RUN_USER}:${STAGE_GROUP}:750" \
             "$LOCK_ROOT|root:${STAGE_GROUP}:2770" \
             "${DST_CONTEXT%/*}|root:${PRIVILEGED_GROUP}:755" \
             "${DST_MEDIA_PY%/*}|root:${PRIVILEGED_GROUP}:755" \
-            "$CONFIG_DIR|root:root:755" "$STAGE_ANCHOR|root:${PRIVILEGED_GROUP}:755" \
+            "$CONFIG_DIR|root:root:755" "$STAGE_ANCHOR|root:${STAGE_ANCHOR_GROUP}:${STAGE_ANCHOR_MODE}" \
             "$STAGE_ROOT|root:${STAGE_GROUP}:750" \
             "$STAGE_ROOT/.locks|root:${STAGE_GROUP}:750" \
             "$STAGE_ROOT/purging|root:${STAGE_GROUP}:750" \
@@ -569,7 +587,6 @@ for spec in "$LOG_ROOT|${RUN_USER}:${STAGE_GROUP}:750" \
             "$CONTEXT_ROOT/stage-cleanup|root:${STAGE_GROUP}:750"; do
     validate_existing_directory "${spec%%|*}" "${spec#*|}"
 done
-[[ -d ${STAGE_ANCHOR%/stage} && ! -L ${STAGE_ANCHOR%/stage} ]] || fail "stage-parent ontbreekt of is onveilig"
 for spec in "$DST_CONTEXT|root:${PRIVILEGED_GROUP}:755" \
             "$DST_MEDIA_SH|root:${PRIVILEGED_GROUP}:755" \
             "$DST_MEDIA_PY|root:${PRIVILEGED_GROUP}:755" \
@@ -798,12 +815,8 @@ install_runtime_config() {
 # Trusted local stage anchor
 # ---------------------------------------------------------------------------
 
-U01_ROOT=${STAGE_ANCHOR%/stage}
-[[ -d "$U01_ROOT" ]] || fail "$U01_ROOT ontbreekt"
-[[ ! -L "$U01_ROOT" ]] || fail "$U01_ROOT is een symlink"
-
 if [[ ! -e "$STAGE_ANCHOR" ]]; then
-    install -d -o root -g "$PRIVILEGED_GROUP" -m 0755 "$STAGE_ANCHOR"
+    install -d -o root -g "$STAGE_ANCHOR_GROUP" -m "$STAGE_ANCHOR_MODE" "$STAGE_ANCHOR"
     log "CREATED|$STAGE_ANCHOR"
 fi
 
@@ -816,10 +829,10 @@ fi
 stage_anchor_identity=$(stat -c '%U:%G:%a' "$STAGE_ANCHOR") \
     || fail "stat mislukt voor $STAGE_ANCHOR"
 
-[[ "$stage_anchor_identity" == "root:${PRIVILEGED_GROUP}:755" ]] \
+[[ "$stage_anchor_identity" == "root:${STAGE_ANCHOR_GROUP}:${STAGE_ANCHOR_MODE}" ]] \
     || fail "onjuiste owner/mode voor $STAGE_ANCHOR: $stage_anchor_identity"
 
-log "STAGE_ANCHOR_OK|$STAGE_ANCHOR|owner=root|group=${PRIVILEGED_GROUP}|mode=755"
+log "STAGE_ANCHOR_OK|$STAGE_ANCHOR|owner=root|group=${STAGE_ANCHOR_GROUP}|mode=$STAGE_ANCHOR_MODE"
 
 # ---------------------------------------------------------------------------
 # OPG stage management root

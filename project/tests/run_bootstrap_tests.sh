@@ -553,5 +553,19 @@ chmod 0644 "$ACTIVE_SCANNER"
 OPG_PREPARE_TEST_ROOT=$BASE bash "$FIXTURE_ROOT/oem-tasks/opg_prepare_host.sh" >"$OUT" 2>&1
 record 'ongewijzigde PREPARE accepteert de geïnstalleerde privileged config' 0 $?
 
+write_valid_config
+chmod 0775 "$BASE/u01"
+before=$(sha256sum "$CONFIG_TARGET")
+run_bootstrap; rc=$?
+grep -Fq 'onveilige stage-parent owner/mode' "$OUT" || rc=99
+[[ $(sha256sum "$CONFIG_TARGET") == "$before" ]] || rc=98
+record 'schrijfbare legacy-stage-parent blokkeert vóór lokale configvervanging' 30 "$rc"
+sed -i "s|^LOCAL_STAGE_ROOT=.*|LOCAL_STAGE_ROOT=$BASE/var/lib/oracle-patch-guard/stage|" "$CONFIG_SOURCE"
+run_bootstrap; rc=$?
+managed="$BASE/var/lib/oracle-patch-guard/stage"
+[[ $(stat -c '%U:%G:%a' "$managed" 2>/dev/null) == root:root:750 ]] || rc=99
+cmp -s "$CONFIG_SOURCE" "$CONFIG_TARGET" || rc=98
+record 'managed stage is toegestaan naast onveilige ongebruikte legacy-stage' 0 "$rc"
+
 printf '\nBootstrap results: %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

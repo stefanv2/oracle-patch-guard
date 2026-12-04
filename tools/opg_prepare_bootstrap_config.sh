@@ -17,6 +17,12 @@ awk -v root="$root" '
     if (++roots > 1) exit 70
     print "OPG_ROOT=" root; next
   }
+  /^[[:space:]]*LOCAL_STAGE_ROOT[[:space:]]*=/ {
+    value = substr($0, index($0, "=") + 1)
+    sub(/[[:space:]]+$/, "", value)
+    if (++stages > 1 || (value != "/u01/stage/oracle-patch-guard" && value != "/var/lib/oracle-patch-guard/stage")) exit 70
+    print "LOCAL_STAGE_ROOT=/var/lib/oracle-patch-guard/stage"; next
+  }
   /^[[:space:]]*(BACKUP_CHECK_COMMAND|ORACLE_HOME_RECOVERY_CHECK_COMMAND|MAINTENANCE_WINDOW_CHECK_COMMAND|DATAGUARD_CHECK_COMMAND)=/ {
     separator = index($0, "=")
     key = substr($0, 1, separator - 1)
@@ -30,5 +36,8 @@ awk -v root="$root" '
     }
   }
   { print }
-  END { if (!roots) print "OPG_ROOT=" root }
+  END {
+    if (!roots) print "OPG_ROOT=" root
+    if (!stages) print "LOCAL_STAGE_ROOT=/var/lib/oracle-patch-guard/stage"
+  }
 ' "$template"

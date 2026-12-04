@@ -489,6 +489,19 @@ setup_case localreplace autostart_n; printf 'DBN:%s:N\n' "$HOME_DIR" >"$ORATAB";
 mv "$LOCAL_STAGE/ready/JUL2026/$identity" "$LOCAL_STAGE/ready/JUL2026/${identity}.original"; cp -a "$LOCAL_STAGE/ready/JUL2026/${identity}.original" "$LOCAL_STAGE/ready/JUL2026/$identity"; printf replacement-tamper >>"$LOCAL_STAGE/ready/JUL2026/$identity/media/JUL2026/39472050/payload.bin"
 guard apply --non-interactive --run-id R62 --approved-manifest "$RUN_ROOT/R62/patch_manifest.json" --approval-token "$token" >"$CASE_DIR/apply.out" 2>&1; record 'Pilot07 inhoudelijk vervangen stagepad blokkeert vóór downtime' 20 $? "$CASE_DIR/apply.out"; assert_no_downtime_started 'vervangen stagepad bereikt geen downtime' R62
 
+setup_case localpathbinding; enable_local_media
+assess R-STAGE-PATH; plan R-STAGE-PATH
+token=$(TEST_SIGN_APPROVAL=1 approval R-STAGE-PATH)
+printf '\nTEST_REQUIRE_SIGNATURES=true\n' >>"$FIXTURE_ENV"
+alternate_stage=$CASE_DIR/alternate-stage
+cp -a "$LOCAL_STAGE" "$alternate_stage"
+sed -i "s|$LOCAL_STAGE|$alternate_stage|g" "$LOCAL_MEDIA_HELPER"
+export OPG_TEST_LOCAL_STAGE_ROOT="$alternate_stage"
+guard apply --dry-run --non-interactive --run-id R-STAGE-PATH --approved-manifest "$RUN_ROOT/R-STAGE-PATH/patch_manifest.json" --approval-token "$token" >"$CASE_DIR/apply.out" 2>&1
+rc=$?; grep -Fq 'STATIC_CONTEXT_MISMATCH|check=local_stage_root' "$RUN_ROOT/R-STAGE-PATH/commands.log" || rc=99
+record 'ondertekende run weigert dezelfde media op een andere stage-root' 20 "$rc" "$CASE_DIR/apply.out"
+assert_no_downtime_started 'gewijzigde stagebinding bereikt geen downtime' R-STAGE-PATH
+
 setup_case localresume autostart_n; printf 'DBN:%s:N\n' "$HOME_DIR" >"$ORATAB"; enable_local_media; assess R60 >/dev/null; plan R60 >/dev/null; token=$(approval R60); printf '\nMOCK_RC_apply_db_ru=1\n' >>"$FIXTURE_ENV"
 guard apply --non-interactive --run-id R60 --approved-manifest "$RUN_ROOT/R60/patch_manifest.json" --approval-token "$token" >/dev/null 2>&1 || true
 mv "$PATCH_ROOT" "$CASE_DIR/remote.offline"; sed -i '/MOCK_RC_apply_db_ru=1/d' "$FIXTURE_ENV"

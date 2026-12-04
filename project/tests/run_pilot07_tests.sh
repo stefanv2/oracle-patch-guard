@@ -21,7 +21,13 @@ record() {
 }
 
 manifest_hash() { sha256sum "$CASE/central/JUL2026/artifact_manifest.json" | awk '{print $1}'; }
-local_root() { printf '%s/u01/stage/oracle-patch-guard' "$CASE"; }
+local_root() {
+  if [[ ${OPG_MEDIA_TEST_STAGE_LAYOUT:-legacy} == managed ]]; then
+    printf '%s/var/lib/oracle-patch-guard/stage' "$CASE"
+  else
+    printf '%s/u01/stage/oracle-patch-guard' "$CASE"
+  fi
+}
 
 write_cycle_conf() {
   local db_sha ojvm_sha opatch_sha
@@ -55,9 +61,14 @@ sign_manifest() {
 
 setup_case() {
   local name=$1 build
+  export OPG_MEDIA_TEST_STAGE_LAYOUT=${2:-legacy}
   CASE=${BASE}.${name}; build=$CASE/build
   mkdir -p "$build/39472050/etc/config" "$build/39222882/files" "$build/OPatch" "$CASE/central/JUL2026" "$CASE/central/opatch" "$CASE/central/oracle-patch-guard/config" "$(local_root)"
-  chmod 0755 "$CASE/u01" "$CASE/u01/stage"
+  if [[ "$OPG_MEDIA_TEST_STAGE_LAYOUT" == managed ]]; then
+    chmod 0750 "$CASE/var/lib/oracle-patch-guard"
+  else
+    chmod 0755 "$CASE/u01" "$CASE/u01/stage"
+  fi
   chmod 0750 "$(local_root)"
   mkdir -p "$(local_root)/.locks" "$(local_root)/purging" "$CASE/context/stage-cleanup" "$CASE/runs" "$CASE/approvals"
   : >"$(local_root)/.locks/media-stage.lock"
@@ -255,7 +266,24 @@ def lstat_with_oracle_owned_u01(path):
 m.Path.lstat = lstat_with_oracle_owned_u01
 m.validate_local_parents(u01 / 'stage/oracle-patch-guard')
 PY
-record '/u01 oracle:oinstall 0775 valt buiten de trusted stage-boundary' 0 $?
+record 'oracle-owned /u01 wordt als stage-parent geweigerd' 20 $?
+setup_case parentreplace; stage >/dev/null
+chmod 0775 "$CASE/u01"
+if cp -a "$CASE/u01/stage" "$CASE/u01/replacement" &&
+   mv -- "$CASE/u01/stage" "$CASE/u01/previous" && mv -- "$CASE/u01/replacement" "$CASE/u01/stage"; then
+  verify; record 'vervangen stage met identieke media onder schrijfbare parent wordt geweigerd' 20 $?
+  stage; record 'STAGE-MEDIA weigert dezelfde vervangen stage vóór publicatie' 20 $?
+else
+  record 'reproduceer verplaatsing van stagingdirectory in synthetische parent' 0 1
+fi
+setup_case parentsymlink; stage >/dev/null
+mv -- "$CASE/u01" "$CASE/u01.real"; ln -s u01.real "$CASE/u01"
+verify; record 'symlink boven de legacy-stage wordt geweigerd' 20 $?
+setup_case managed_layout managed
+stage; record 'vaste var-lib-stage publiceert ondertekende media' 0 $?
+verify; record 'vaste var-lib-stage verifieert ondertekende media' 0 $?
+chmod 0775 "$CASE/var"
+verify; record 'ook een schrijfbare bovenliggende var-directory wordt geweigerd' 20 $?
 setup_case anchorowner; stage >/dev/null; export OPG_MEDIA_TEST_EXPECTED_OWNER_UID=424243; verify; record 'niet-root-owned trusted anchor wordt geblokkeerd' 20 $?; unset OPG_MEDIA_TEST_EXPECTED_OWNER_UID
 setup_case anchormode; stage >/dev/null; chmod 0775 "$CASE/u01/stage"; verify; record 'group-writable trusted anchor wordt geblokkeerd' 20 $?
 setup_case rootowner; stage >/dev/null; validate_local_with_fake_identity owner 424243; record 'verkeerde owner lokale stage-root wordt geblokkeerd' 20 $?
