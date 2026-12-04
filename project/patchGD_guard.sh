@@ -101,7 +101,6 @@ SAFE_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 EMCTL_PATH=
 MANAGE_LISTENERS=true
 LISTENER_NAMES="LISTENER"
-ACTIVE_HOME_INSPECTION_MODE=local
 BACKUP_CHECK_COMMAND=
 EXPECTED_SBT_LIBRARY=
 EXPECTED_BACKUP_HOST=
@@ -163,9 +162,6 @@ for numeric_setting in INTEGRITY_CHECK_TIMEOUT_SECONDS LISTENER_STOP_TIMEOUT_SEC
   [[ ${!numeric_setting:-} =~ ^[1-9][0-9]*$ ]] || { printf 'Ongeldige positieve integer voor %s.\n' "$numeric_setting" >&2; exit "$EXIT_INVALID_PARAMS"; }
 done
 [[ "$OPATCH_UPGRADE_MIN_FREE_MB" =~ ^[0-9]+$ ]] || { printf 'Ongeldige niet-negatieve integer voor OPATCH_UPGRADE_MIN_FREE_MB.\n' >&2; exit "$EXIT_INVALID_PARAMS"; }
-[[ "$ACTIVE_HOME_INSPECTION_MODE" == local || "$ACTIVE_HOME_INSPECTION_MODE" == privileged ]] || {
-  printf 'ACTIVE_HOME_INSPECTION_MODE moet local of privileged zijn.\n' >&2; exit "$EXIT_INVALID_PARAMS"
-}
 export PATH=$SAFE_PATH
 
 if [[ ${OPG_TEST_MODE:-0} == 1 ]]; then
@@ -872,51 +868,46 @@ inventory_databases() {
 }
 
 detect_home_processes() {
-  local assessment_mode=${1:-formal} process_dir exe cmdline sid manifest_sid known=false
-  local limited=false client=false output="${RUN_DIR}/home_processes.txt"
+  local process_dir exe cmdline sid manifest_sid known
   : >"${RUN_DIR}/home_processes.txt"
   [[ ${OPG_TEST_MODE:-0} != 1 ]] || return 0
   for process_dir in /proc/[0-9]*; do
-    if ! exe=$(readlink -- "$process_dir/exe" 2>/dev/null); then
-      [[ ! -d "$process_dir" ]] || limited=true
-      continue
-    fi
+    exe=$(readlink -- "$process_dir/exe" 2>/dev/null) || continue
     [[ "$exe" == "$TARGET_ORACLE_HOME/"* ]] || continue
-    cmdline=$(tr '\0' ' ' 2>/dev/null <"$process_dir/cmdline") || limited=true
+    cmdline=$(tr '\0' ' ' 2>/dev/null <"$process_dir/cmdline") || true
     printf '%s|%s|%s\n' "${process_dir##*/}" "$exe" "$cmdline" >>"${RUN_DIR}/home_processes.txt"
-    case "${exe#"$TARGET_ORACLE_HOME/"}" in
-      bin/sqlplus|bin/rman|bin/adrci|bin/sqlldr|bin/expdp|bin/impdp) client=true ;;
-    esac
-    if [[ "$assessment_mode" != preapply && "$cmdline" =~ ora_pmon_([A-Za-z0-9_#$]+) ]]; then
+    if [[ "$cmdline" =~ ora_pmon_([A-Za-z0-9_#$]+) ]]; then
       sid=${BASH_REMATCH[1]}; known=false
       while IFS= read -r manifest_sid; do [[ "$sid" == "$manifest_sid" ]] && known=true; done < <(opg_manifest_sids)
       [[ "$known" == true ]] || opg_add_finding BLOCKED UNEXPECTED_DATABASE "PMON uit de doelhome staat niet in het manifest." "$sid"
     fi
   done
-  if [[ "$assessment_mode" == precheck || "$assessment_mode" == preapply ]]; then
-    output="${RUN_DIR}/${assessment_mode}_home_clients.log"
-    if type -P lsof >/dev/null && type -P timeout >/dev/null &&
-       COMMAND_TIMEOUT_SECONDS=30 opg_run_capture "${assessment_mode}_home_clients" "$output" \
-         /usr/bin/python3 -I "${SCRIPT_DIR}/lib/opg_active_home.py" "$TARGET_ORACLE_HOME" --advisory; then
-      grep -q '^ACTIVE_HOME_FILE|' "$output" && client=true
-    else
-      limited=true
-    fi
-    if [[ "$client" == true ]]; then
-      if [[ "$assessment_mode" == precheck ]]; then
-        opg_add_finding CONDITIONAL HOME_CLIENT_ACTIVE "Zelfstandige client gebruikt de doelhome." "$output"
-      else
-        preapply_add CONDITIONAL HOME_CLIENT_ACTIVE "Zelfstandige client gebruikt de doelhome." "$output"
-        opg_log WARN "HOME_CLIENT_ACTIVE|evidence=$output"
-      fi
-    fi
-    if [[ "$limited" == true || ! -d /proc ]]; then
-      if [[ "$assessment_mode" == precheck ]]; then
-        opg_add_finding INFO HOME_PROCESS_VISIBILITY_LIMITED "PRECHECK heeft beperkt proceszicht. Na shutdown volgt een verplichte bestandscontrole." "$output"
-      else
-        preapply_add INFO HOME_PROCESS_VISIBILITY_LIMITED "PREAPPLY heeft beperkt proceszicht." "$output"
-      fi
-    fi
+}
+
+report_home_client_warning() {
+  local stage=$1 id=$2 message=$3 output=$4
+  case "$stage" in
+    precheck) printf 'WARN|%s|%s|%s\n' "$id" "$message" "$output" >>"${RUN_DIR}/precheck_summary.psv" ;;
+    preapply) preapply_add WARN "$id" "$message" "$output" ;;
+  esac
+  opg_log WARN "$id|stage=$stage|$message|evidence=$output"
+}
+
+report_home_clients() {
+  local stage=$1 output="${RUN_DIR}/home_clients_$1.log" rc hit
+  if ! type -P timeout >/dev/null; then
+    report_home_client_warning "$stage" HOME_PROCESS_VISIBILITY_LIMITED "Clientscan niet uitgevoerd: timeout ontbreekt." "$output"
+    return 0
+  fi
+  COMMAND_TIMEOUT_SECONDS=30 opg_run_capture "home_clients_$stage" "$output" \
+    /usr/bin/python3 -I "${SCRIPT_DIR}/lib/opg_active_home.py" "$TARGET_ORACLE_HOME"
+  rc=$?
+  if [[ -r "$output" ]] && grep -q '^ACTIVE_HOME_FILE|' "$output"; then
+    report_home_client_warning "$stage" HOME_CLIENT_ACTIVE "Client gebruikt de doelhome." "$output"
+    while IFS= read -r hit; do opg_log WARN "$hit"; done < <(grep '^ACTIVE_HOME_FILE|' "$output")
+  fi
+  if (( rc != 0 )); then
+    report_home_client_warning "$stage" HOME_PROCESS_VISIBILITY_LIMITED "Clientscan heeft beperkt proceszicht (exit $rc)." "$output"
   fi
 }
 
@@ -1233,7 +1224,7 @@ emit_precheck_result() {
   while IFS='|' read -r severity id message _; do
     [[ -n "$severity" && -n "$id" ]] || continue
     case "$id" in
-      WINDOW_INVALID|MAINTENANCE_WINDOW_READINESS|TARGET_PATCHLEVEL_ALREADY_APPLIED|TARGET_PATCHLEVEL_READINESS|HOME_CLIENT_ACTIVE|HOME_PROCESS_VISIBILITY_LIMITED|OJVM_PERL_FILE_COPY)
+      WINDOW_INVALID|MAINTENANCE_WINDOW_READINESS|TARGET_PATCHLEVEL_ALREADY_APPLIED|TARGET_PATCHLEVEL_READINESS|OJVM_PERL_FILE_COPY)
         printf 'OPG_PRECHECK_FINDING|run_id=%s|severity=%s|id=%s|message=%s\n' "$RUN_ID" "$severity" "$id" "$message"
         ;;
       *) printf 'OPG_PRECHECK_FINDING|run_id=%s|severity=%s|id=%s\n' "$RUN_ID" "$severity" "$id" ;;
@@ -1242,7 +1233,7 @@ emit_precheck_result() {
   while IFS='|' read -r severity id message _; do
     [[ -n "$severity" && -n "$id" ]] || continue
     case "$id" in
-      WINDOW_INVALID|MAINTENANCE_WINDOW_READINESS|TARGET_PATCHLEVEL_ALREADY_APPLIED|TARGET_PATCHLEVEL_READINESS)
+      WINDOW_INVALID|MAINTENANCE_WINDOW_READINESS|TARGET_PATCHLEVEL_ALREADY_APPLIED|TARGET_PATCHLEVEL_READINESS|HOME_CLIENT_ACTIVE|HOME_PROCESS_VISIBILITY_LIMITED)
         printf 'OPG_PRECHECK_FINDING|run_id=%s|severity=%s|id=%s|message=%s\n' "$RUN_ID" "$severity" "$id" "$message"
         ;;
       *) printf 'OPG_PRECHECK_FINDING|run_id=%s|severity=%s|id=%s\n' "$RUN_ID" "$severity" "$id" ;;
@@ -1527,7 +1518,7 @@ perform_assessment() {
   detect_unsupported_topology
   inventory_databases || opg_add_finding BLOCKED DATABASE_INVENTORY_FAILED "Database-manifest kon niet worden gemaakt." "$ORATAB_FILE"
   evaluate_installed_target_patchlevel "$assessment_mode"
-  detect_home_processes "$assessment_mode"
+  detect_home_processes
   detect_prior_runs
   check_path_space "$TARGET_ORACLE_HOME" "$MIN_HOME_FREE_MB" HOME_SPACE "Oracle Home"
   [[ -n "$central_inventory" && -d "$central_inventory" ]] && check_path_space "$central_inventory" "$MIN_INVENTORY_FREE_MB" INVENTORY_SPACE "central inventory"
@@ -1578,6 +1569,7 @@ DB-RU: ${DB_PATCH}; OJVM: ${OJVM_PATCH}; Home: ${TARGET_ORACLE_HOME}
 EOF
   if [[ "$assessment_mode" == precheck ]]; then
     write_precheck_summary
+    report_home_clients precheck
     emit_precheck_result
     return "$ASSESSMENT_EXIT"
   fi
@@ -1960,12 +1952,11 @@ perform_preapply_recheck() {
   owner=$(stat -c '%U' "$TARGET_ORACLE_HOME" 2>/dev/null || true)
   [[ -n "$owner" && "$owner" == "$EXEC_USER" ]] || preapply_add BLOCKED EXECUTION_USER_CHANGED "Uitvoerende gebruiker/home-owner klopt direct vóór apply niet." "user=${EXEC_USER}, owner=${owner:-UNKNOWN}"
   local missing_tool
-  if ! missing_tool=$(check_active_home_tools); then
-    preapply_add UNKNOWN ACTIVE_HOME_TOOL_UNAVAILABLE "Vereiste tool voor Active Oracle Home Readiness ontbreekt of is niet bruikbaar." "$missing_tool"
-  elif ! preapply_active_home_visibility; then
-    preapply_add UNKNOWN ACTIVE_HOME_VISIBILITY_UNKNOWN "Vereist proceszicht is vóór shutdown niet aantoonbaar met de ingestelde inspectiemethode." "${RUN_DIR}/preapply_active_home_visibility.log"
+  if ! missing_tool=$(check_binary_readiness_tools); then
+    preapply_add UNKNOWN BINARY_TOOL_UNAVAILABLE "Vereiste tool voor shutdownvalidatie of OPatch ontbreekt of is niet bruikbaar." "$missing_tool"
+    opg_log ERROR "BINARY_TOOL_UNAVAILABLE|tool=$missing_tool"
   fi
-  detect_home_processes preapply
+  report_home_clients preapply
   recheck_host_platform || preapply_add BLOCKED PLATFORM_CHANGED "Platformcontrole faalt direct vóór apply." "${RUN_DIR}/commands.log"
 
   opg_run_capture preapply_oracle_version "${RUN_DIR}/preapply_oracle_version.txt" "$TARGET_ORACLE_HOME/bin/sqlplus" -V; rc=$?
@@ -2729,7 +2720,7 @@ SQL
   fi
 }
 
-check_active_home_tools() {
+check_binary_readiness_tools() {
   local tool="$TARGET_ORACLE_HOME/OPatch/opatch"
   local tool_path
   if [[ ! -f "$tool" || ! -x "$tool" ]]; then
@@ -2737,90 +2728,12 @@ check_active_home_tools() {
     return 1
   fi
   [[ ${OPG_TEST_MODE:-0} != 1 ]] || return 0
-  for tool in lsof timeout pgrep readlink; do
+  for tool in timeout pgrep readlink; do
     if ! tool_path=$(type -P "$tool") || [[ ! -x "$tool_path" ]]; then
       printf '%s\n' "$tool"
       return 1
     fi
   done
-  for tool in /usr/bin/python3 "${SCRIPT_DIR}/lib/opg_active_home.py"; do
-    if [[ ! -f "$tool" || ! -r "$tool" ]]; then
-      printf '%s\n' "$tool"
-      return 1
-    fi
-  done
-  if [[ ! -x /usr/bin/python3 ]]; then
-    printf '/usr/bin/python3\n'
-    return 1
-  fi
-}
-
-active_home_executable_trusted() {
-  local path=$1 role=$2 parent identity parent_mode
-  [[ -f "$path" && -x "$path" && ! -L "$path" && ! -w "$path" ]] || return 1
-  identity=$(/usr/bin/stat -c '%u:%g:%a' -- "$path" 2>/dev/null) || return 1
-  case "$role:$identity" in
-    sudo:0:0:4111|sudo:0:0:4755|helper:0:0:755) ;;
-    *) return 1 ;;
-  esac
-  parent=${path%/*}
-  while :; do
-    [[ -d "$parent" && ! -L "$parent" && ! -w "$parent" ]] || return 1
-    identity=$(/usr/bin/stat -c '%u:%a' -- "$parent" 2>/dev/null) || return 1
-    parent_mode=${identity#*:}
-    [[ "$identity" =~ ^0:[0-7]{3,4}$ ]] && (( (8#$parent_mode & 0022) == 0 )) || return 1
-    [[ "$parent" != / ]] || return 0
-    parent=${parent%/*}; [[ -n "$parent" ]] || parent=/
-  done
-}
-
-active_home_initial_pid_namespace() {
-  [[ $(/usr/bin/readlink /proc/self/ns/pid 2>/dev/null) == 'pid:[4026531836]' ]]
-}
-
-run_active_home_inspection() {
-  local label=$1 output=$2 mode=$3 rc subject=$TARGET_ORACLE_HOME verdict ready_marker=ACTIVE_HOME_SCAN_CLEAR
-  if [[ "$mode" == visibility ]]; then
-    subject=--visibility
-    ready_marker=PROC_COVERAGE_CONFIRMED
-  fi
-  if [[ "$ACTIVE_HOME_INSPECTION_MODE" == local ]]; then
-    opg_run_capture "$label" "$output" env LC_ALL=C /usr/bin/python3 -I \
-      "${SCRIPT_DIR}/lib/opg_active_home.py" "$subject"
-    return $?
-  fi
-
-  # An installed protocol-1 helper may still use the baseline scanner.
-  if ! active_home_initial_pid_namespace; then
-    printf 'OPG_ACTIVE_HOME_INSPECTION_UNKNOWN|reason=initial_pid_namespace_unconfirmed\n' >"$output"
-    return "$EXIT_UNKNOWN"
-  fi
-  local sudo=/usr/bin/sudo helper=/usr/local/sbin/opg_active_home_inspect protocol_version=1
-  if ! active_home_executable_trusted "$sudo" sudo || ! active_home_executable_trusted "$helper" helper; then
-    printf 'OPG_ACTIVE_HOME_INSPECTION_UNKNOWN|reason=missing_or_untrusted_executable\n' >"$output"
-    return "$EXIT_UNKNOWN"
-  fi
-  opg_run_capture "$label" "$output" "$sudo" -n -u root -- "$helper" "$mode" </dev/null; rc=$?
-  verdict=$(grep '^OPG_ACTIVE_HOME_INSPECTION|' "$output")
-  if [[ "$verdict" == "OPG_ACTIVE_HOME_INSPECTION|version=$protocol_version|mode=$mode|home=$TARGET_ORACLE_HOME|exit_code=$rc" ]]; then
-    case "$mode:$rc" in
-      visibility:0|scan:0)
-        grep -Fxq "$ready_marker" "$output" &&
-          ! grep -Eq '^(ACTIVE_HOME_FILE|PROC_COVERAGE_UNKNOWN|OPG_ACTIVE_HOME_INSPECTION_UNKNOWN)\|' "$output" && return 0 ;;
-      scan:20) grep -q '^ACTIVE_HOME_FILE|' "$output" && return "$EXIT_BLOCKED" ;;
-    esac
-  fi
-  printf 'OPG_ACTIVE_HOME_INSPECTION_UNKNOWN|reason=unconfirmed_bound_result|tool_exit_code=%s\n' "$rc" >>"$output"
-  return "$EXIT_UNKNOWN"
-}
-
-preapply_active_home_visibility() {
-  # Used by opg_run_capture from the sourced core library.
-  # shellcheck disable=SC2034
-  local COMMAND_TIMEOUT_SECONDS=60
-  local output="${RUN_DIR}/preapply_active_home_visibility.log"
-  run_active_home_inspection preapply_active_home_visibility "$output" visibility &&
-    grep -Fxq 'PROC_COVERAGE_CONFIRMED' "$output"
 }
 
 active_files_prereq_result() {
@@ -2846,13 +2759,19 @@ active_files_prereq_result() {
 }
 
 record_binary_readiness() {
-  local result=$1 check=$2 patches=$3 rc=$4 evidence=$5 reason=$6
+  local result=$1 check=$2 patches=$3 rc=$4 evidence=$5 reason=$6 stage=$7
   local message="ACTIVE_HOME_READINESS|result=${result}|check=${check}|patch_id=${patches}|home=${TARGET_ORACLE_HOME}|tool_exit_code=${rc}|reason=${reason}|evidence=${evidence}"
   if [[ "$result" == PASS ]]; then
     opg_log INFO "$message"
     return 0
   fi
-  opg_mark_failure PARTIAL PRE_BINARY_CHECK "$message" "$rc" || true
+  printf 'BLOCKED|check=%s|reason=%s|patch_id=%s|evidence=%s\n' "$check" "$reason" "$patches" "$evidence"
+  if [[ "$stage" == resume_ojvm ]]; then
+    opg_log ERROR "$message"
+    printf '%s\n' 'DBA Action : Check the evidence and use RESUME for the same run after resolving the issue.'
+  else
+    opg_mark_failure PARTIAL PRE_BINARY_CHECK "$message" "$rc" || true
+  fi
   return 1
 }
 
@@ -2863,18 +2782,19 @@ require_binary_home_ready() {
   local COMMAND_TIMEOUT_SECONDS=60
   local patches patch missing_tool output rc verdict failed_patch='' failed_rc failed_output
   patches=$(IFS=,; printf '%s' "$*")
-  if ! missing_tool=$(check_active_home_tools); then
+  if ! missing_tool=$(check_binary_readiness_tools); then
     rc=127
     [[ ! -e "$missing_tool" ]] || rc=126
-    record_binary_readiness UNKNOWN tools "$patches" "$rc" "$RUN_DIR/commands.log" "tool_unavailable:${missing_tool}"
+    record_binary_readiness UNKNOWN tools "$patches" "$rc" "$RUN_DIR/commands.log" "tool_unavailable:${missing_tool}" "$stage"
     return 1
   fi
   verify_manifest_databases_stopped; rc=$?
   case "$rc" in
-    0) record_binary_readiness PASS shutdown "$patches" "$rc" "$RUN_DIR/state_history.log" confirmed ;;
-    "$EXIT_BLOCKED") record_binary_readiness BLOCKED shutdown "$patches" "$rc" "$RUN_DIR/state_history.log" process_still_running; return 1 ;;
-    *) record_binary_readiness UNKNOWN shutdown "$patches" "$rc" "$RUN_DIR/state_history.log" shutdown_unconfirmed; return 1 ;;
+    0) record_binary_readiness PASS shutdown "$patches" "$rc" "$RUN_DIR/state_history.log" confirmed "$stage" ;;
+    "$EXIT_BLOCKED") record_binary_readiness BLOCKED shutdown "$patches" "$rc" "$RUN_DIR/state_history.log" process_still_running "$stage"; return 1 ;;
+    *) record_binary_readiness UNKNOWN shutdown "$patches" "$rc" "$RUN_DIR/state_history.log" shutdown_unconfirmed "$stage"; return 1 ;;
   esac
+  report_home_clients "$stage"
   for patch in "$@"; do
     output="${RUN_DIR}/active_files_${stage}_${patch}.log"
     opg_run_capture "active_files_${stage}_${patch}" "$output" env LC_ALL=C ORACLE_HOME="$TARGET_ORACLE_HOME" \
@@ -2886,31 +2806,18 @@ require_binary_home_ready() {
       continue
     fi
     if (( rc != 0 || verdict != 0 )); then
-      record_binary_readiness UNKNOWN opatch "$patch" "$rc" "$output" prerequisite_unconfirmed
+      record_binary_readiness UNKNOWN opatch "$patch" "$rc" "$output" prerequisite_unconfirmed "$stage"
       return 1
     fi
-    record_binary_readiness PASS opatch "$patch" "$rc" "$output" prerequisite_passed
+    record_binary_readiness PASS opatch "$patch" "$rc" "$output" prerequisite_passed "$stage"
   done
 
-  output="${RUN_DIR}/active_home_${stage}.log"
-  run_active_home_inspection "active_home_${stage}" "$output" scan; rc=$?
-  case "$rc" in
-    0)
-      if [[ -n "$failed_patch" ]]; then
-        record_binary_readiness BLOCKED opatch "$failed_patch" "$failed_rc" "$failed_output" prerequisite_failed
-      elif grep -Fxq 'ACTIVE_HOME_SCAN_CLEAR' "$output"; then
-        record_binary_readiness PASS files "$patches" "$rc" "$output" no_active_files
-      else
-        record_binary_readiness UNKNOWN files "$patches" "$rc" "$output" inspection_unconfirmed
-      fi ;;
-    "$EXIT_BLOCKED")
-      if [[ ${allow_apply_retry:-false} == true ]] && publish_apply_retry "$stage" "$output"; then
-        return 1
-      fi
-      [[ ${OPG_STATE_WRITE_FAILED:-false} != true ]] || return 1
-      record_binary_readiness BLOCKED files "$patches" "$rc" "$output" active_files ;;
-    *) record_binary_readiness UNKNOWN files "$patches" "$rc" "$output" inspection_unconfirmed ;;
-  esac
+  [[ -n "$failed_patch" ]] || return 0
+  if [[ ${allow_apply_retry:-false} == true ]] && publish_apply_retry "$stage" "$failed_patch" "$failed_rc" "$failed_output"; then
+    return 1
+  fi
+  [[ ${OPG_STATE_WRITE_FAILED:-false} != true ]] || return 1
+  record_binary_readiness BLOCKED opatch "$failed_patch" "$failed_rc" "$failed_output" prerequisite_failed "$stage"
 }
 
 retry_inventory() {
@@ -2974,7 +2881,7 @@ validate_apply_retry() {
   # shellcheck disable=SC2034
   local OPG_READ_ONLY_PHASE=true
   recheck_host_platform &&
-    check_active_home_tools >/dev/null &&
+    check_binary_readiness_tools >/dev/null &&
     verify_static_context_unchanged &&
     [[ "$(stat -c '%U' "$TARGET_ORACLE_HOME")" == "$EXEC_USER" ]] &&
     [[ "$(opatch_version_at "$TARGET_ORACLE_HOME/OPatch" opatch_version "$RUN_DIR/retry_opatch_version.log")" == "$OPATCH_VERSION" ]] &&
@@ -3002,11 +2909,10 @@ begin_apply_retry() {
 }
 
 publish_apply_retry() {
-  local stage=$1 evidence=$2 prior status output hash patch_id
-  grep -q '^ACTIVE_HOME_FILE|' "$evidence" || return 1
+  local stage=$1 patch_id=$2 rc=$3 evidence=$4 prior status output hash
   case "$stage" in
-    before_db) prior=05_DATABASES_STOPPED; patch_id=$DB_PATCH; status='RU apply: NOT STARTED' ;;
-    before_ojvm) prior=06_DB_BINARY_APPLIED; patch_id=$OJVM_PATCH; status='RU apply: COMPLETE | OJVM apply: NOT STARTED' ;;
+    before_db) prior=05_DATABASES_STOPPED; status='RU apply: NOT STARTED' ;;
+    before_ojvm) prior=06_DB_BINARY_APPLIED; status='RU apply: COMPLETE | OJVM apply: NOT STARTED' ;;
     *) return 1 ;;
   esac
   if [[ "$CURRENT_STATE" == "$prior" ]]; then
@@ -3018,14 +2924,13 @@ publish_apply_retry() {
   elif [[ ${retry_stage:-} != "$stage" ]]; then
     return 1
   fi
-  local message="ACTIVE_HOME_READINESS|result=BLOCKED|check=files|stage=$stage|patch_id=$patch_id|home=$TARGET_ORACLE_HOME|tool_exit_code=20|evidence=$evidence"
-  opg_log WARN "$message"
+  local message="ACTIVE_HOME_READINESS|result=BLOCKED|check=opatch|patch_id=$patch_id|home=$TARGET_ORACLE_HOME|tool_exit_code=$rc|reason=prerequisite_failed|stage=$stage|evidence=$evidence"
+  opg_log ERROR "$message"
   printf '%s\n' "$message" >"$RUN_DIR/last_error.txt" || true
-  printf '%s\n' 'OPG - ACTIVE ORACLE HOME CHECK' 'Status: BLOCKED' 'Phase: PRE_BINARY_CHECK' \
+  printf '%s\n' 'OPG - OPATCH PREREQUISITE' 'Status: BLOCKED' 'Phase: PRE_BINARY_CHECK' \
     "Oracle Home: $TARGET_ORACLE_HOME" 'Database: STOPPED' 'Listener: STOPPED' "$status"
-  grep '^ACTIVE_HOME_FILE|' "$evidence" || true
-  printf '%s\n' "Evidence: $evidence" \
-    'REQUIRED DBA ACTION: Investigate the listed processes and terminate them only if safe. Select Retry for this failed execution in OEM.' \
+  printf '%s\n' "CheckActiveFilesAndExecutables failed for patch $patch_id. Evidence: $evidence" \
+    'REQUIRED DBA ACTION: Review the OPatch evidence. Resolve the cause and select Retry for this failed execution in OEM.' \
     'OPG will revalidate readiness before continuing.' 'OEM Retry : ALLOWED' 'OPG Exit : 40'
 }
 
@@ -3587,12 +3492,7 @@ perform_resume() {
   OPG_READ_ONLY_PHASE=false
   case "$CURRENT_STATE:$CURRENT_PHASE" in
     MEDIA_VALIDATED:OPATCH_UPGRADE|OPATCH_STAGED:OPATCH_UPGRADE|OPATCH_BACKED_UP:OPATCH_UPGRADE|OPATCH_INSTALLED_UNVERIFIED:OPATCH_UPGRADE|OPATCH_READY:OPATCH_UPGRADE|PARTIAL:OPATCH_STAGED|PARTIAL:OPATCH_BACKED_UP|PARTIAL:OPATCH_INSTALLED_UNVERIFIED)
-      if [[ ${ACTIVE_HOME_INSPECTION_MODE:-local} == privileged ]] &&
-         ! preapply_active_home_visibility; then
-        opg_log ERROR "Active Home-proceszicht vóór shutdown is onbekend. Zie ${RUN_DIR}/preapply_active_home_visibility.log."
-        opg_result_line "$EXIT_UNKNOWN" UNKNOWN PREAPPLY
-        return "$EXIT_UNKNOWN"
-      fi
+      report_home_clients resume_preapply
       local perl_evidence="${RUN_DIR}/resume_ojvm_perl.log"
       if ! check_ojvm_perl resume_ojvm_perl "$perl_evidence"; then
         opg_log ERROR "OJVM_PERL_FILE_COPY|$OJVM_PERL_DBA_ACTION Zie $perl_evidence."
@@ -3639,7 +3539,7 @@ perform_resume() {
           opg_result_line "$EXIT_MANUAL" MANUAL_INTERVENTION_REQUIRED STATE_WRITE
           return "$EXIT_MANUAL"
         fi
-        opg_result_line "$EXIT_PARTIAL" "$CURRENT_STATE" "$CURRENT_PHASE"
+        opg_result_line "$EXIT_PARTIAL" PARTIAL PRE_BINARY_CHECK
         return "$EXIT_PARTIAL"
       fi
       if ! require_ojvm_perl_after_shutdown resume_ojvm; then

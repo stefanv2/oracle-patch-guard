@@ -23,19 +23,10 @@ in My Oracle Support en de patch-README's. [Oracle-certificatie voor Database 19
    `OJVM_PERL_FILE_COPY` vanuit de OEM-runtime. Controleer in PRECHECK en ASSESS
    `host_info.txt`, inclusief de herkende kernel en architectuur. Verifieer
    PREAPPLY met een geldig goedgekeurd manifest en een dry-run.
-3. Begin met `ACTIVE_HOME_INSPECTION_MODE=local`. Kwalificeer op een geïsoleerde
-   fixturehome de detectie van een actief bestand, een vrijgegeven home en
-   onvoldoende proceszicht. Verwacht respectievelijk `20`, `0` en `30`.
-   Een verborgen of onvolledige `/proc`-weergave mag geen `READY` geven.
-4. Gebruik privileged mode alleen na expliciete opt-in via het bestaande
-   BOOTSTRAP-contract. Controleer SELinux Enforcing, helperrechten, de
-   Oracle Home-binding, `visudo` en de twee toegestane sudo-acties. Controleer
-   in OEM-context `visibility` en `scan`, met protocol `version=1`, de juiste
-   home en overeenkomende exitcode. Toegang tot niet-dumpbare processen via
-   de beperkte `CAP_SYS_PTRACE` van de helper en volledige zichtbaarheid
-   moeten op de host worden bewezen. Een weigering blijft blokkerend.
-   [BOOTSTRAP voor privileged Active Home](../OEM_WRAPPER_GUIDE.md)
-5. Gebruik gesimuleerde patchacties om te bevestigen dat een afgekeurd platform
+3. Controleer met een fixturehome dat een zichtbare client en beperkt
+   proceszicht elk een waarschuwing geven. Controleer dat een negatieve of
+   onduidelijke OPatch-uitkomst en een onbevestigde shutdown blokkeren.
+4. Gebruik gesimuleerde patchacties om te bevestigen dat een afgekeurd platform
    vóór shutdown of een verdere binaire actie stopt. Controleer dat OEM Retry
    en RESUME hun checkpoint behouden en pas op een ondersteunde kernel verder
    kunnen na de bestaande approval-, media- en readiness-controles.

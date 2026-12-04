@@ -194,10 +194,8 @@ setup_case healthy; assess R1; record 'gezonde single-instance met geaccepteerde
 
 python3 "$ROOT/tests/run_active_home_tests.py"
 record 'Active Home-helpersuite' 0 $?
-python3 "$ROOT/tests/run_privileged_active_home_tests.py"
-record 'Privileged Active Home-helpersuite' 0 $?
-bash "$ROOT/tests/run_bootstrap_sudoers_tests.sh"
-record 'BOOTSTRAP-sudoers en herstel' 0 $?
+bash "$ROOT/tests/run_bootstrap_preflight_tests.sh"
+record 'BOOTSTRAP-preflight' 0 $?
 
 # 2. Meerdere databases in dezelfde home -> afzonderlijke CONDITIONAL.
 setup_case multi multiple_databases; printf 'DB1:%s:Y\nDB2:%s:Y\n' "$HOME_DIR" "$HOME_DIR" >"$ORATAB"; assess R2; record 'meerdere databases zelfde home' 10 $? "$CASE_DIR/R2.out"
@@ -1105,80 +1103,75 @@ active_run_state_and_approval_hashes() {
     "$ACTIVE_RUN/patch_manifest.json" "$ACTIVE_TOKEN"
 }
 
-for verdict in FAILED AMBIGUOUS EMPTY UNKNOWN_TEXT; do
-  prepare_active_home_case "active-native-${verdict/FAILED/negative}"
-  expected=UNKNOWN
+for verdict in AMBIGUOUS EMPTY UNKNOWN_TEXT PASSED_WITH_ERROR; do
+  prepare_active_home_case "active-native-$verdict"
+  prereq_rc=0
   case "$verdict" in
-    FAILED) expected=BLOCKED ;;
     EMPTY) verdict='' ;;
+    PASSED_WITH_ERROR) verdict=PASSED; prereq_rc=73 ;;
   esac
-  printf '\nMOCK_PREREQ_active_files_before_db_39472050=%s\n' "$verdict" >>"$FIXTURE_ENV"
+  printf '\nMOCK_PREREQ_active_files_before_db_39472050=%s\nMOCK_RC_active_files_before_db_39472050=%s\nMOCK_CLIENT_home_clients_before_db=true\n' \
+    "$verdict" "$prereq_rc" >>"$FIXTURE_ENV"
   active_home_apply; rc=$?
-  grep -Fq "result=$expected|check=opatch|patch_id=39472050" "$ACTIVE_RUN/last_error.txt" &&
-    grep -Fq '|tool_exit_code=0|' "$ACTIVE_RUN/last_error.txt" &&
-    grep -Fq '|05_DATABASES_STOPPED|PARTIAL|PRE_BINARY_CHECK|' "$ACTIVE_RUN/state_history.log" &&
+  grep -Fq 'result=UNKNOWN|check=opatch|patch_id=39472050' "$ACTIVE_RUN/last_error.txt" &&
+    grep -Fq 'BLOCKED|check=opatch|reason=prerequisite_unconfirmed|patch_id=39472050' "$CASE_DIR/active.out" &&
     grep -Fq '|status=PARTIAL|phase=PRE_BINARY_CHECK|' "$CASE_DIR/active.out" &&
+    ! grep -Fq 'OEM Retry : ALLOWED' "$CASE_DIR/active.out" &&
     [[ ! -e "$ACTIVE_RUN/apply_db_ru.log" && ! -e "$ACTIVE_RUN/apply_ojvm.log" ]] || rc=99
-  record "native prereq '${verdict:-lege uitvoer}' met exit 0 stopt vóór DB-RU" 40 "$rc" "$CASE_DIR/active.out"
+  record "native prereq '${verdict:-lege uitvoer}' met exit $prereq_rc stopt vóór DB-RU" 40 "$rc" "$CASE_DIR/active.out"
 done
 
-for mode in missing noexec visibility; do
-  prepare_active_home_case "active-preapply-$mode"
+for mode in missing noexec; do
+  prepare_active_home_case "native-preapply-$mode"
   case "$mode" in
     missing) mv -- "$HOME_DIR/OPatch/opatch" "$HOME_DIR/OPatch/offline" ;;
     noexec) chmod a-x "$HOME_DIR/OPatch/opatch" ;;
-    visibility) printf '\nMOCK_RC_preapply_active_home_visibility=30\n' >>"$FIXTURE_ENV" ;;
   esac
   active_home_apply; rc=$?
-  grep -Eq 'ACTIVE_HOME_(TOOL_UNAVAILABLE|VISIBILITY_UNKNOWN)' "$ACTIVE_RUN/preapply_findings.psv" || rc=99
-  record "PREAPPLY meldt $mode" 30 "$rc" "$CASE_DIR/active.out"
-  assert_no_downtime_started "PREAPPLY $mode stopt vóór downtime" ACTIVE
+  grep -Fq 'BINARY_TOOL_UNAVAILABLE' "$ACTIVE_RUN/preapply_findings.psv" || rc=99
+  record "PREAPPLY meldt OPatch $mode" 30 "$rc" "$CASE_DIR/active.out"
+  assert_no_downtime_started "PREAPPLY OPatch $mode stopt vóór downtime" ACTIVE
 done
 
 prepare_active_home_case active-ojvm-upfront
 printf '\nMOCK_PREREQ_active_files_before_db_39222882=FAILED\n' >>"$FIXTURE_ENV"
 active_home_apply; rc=$?
 grep -Fq 'result=BLOCKED|check=opatch|patch_id=39222882' "$ACTIVE_RUN/last_error.txt" &&
+  grep -Fq 'CheckActiveFilesAndExecutables failed for patch 39222882' "$CASE_DIR/active.out" &&
+  grep -Fq 'OEM Retry : ALLOWED' "$CASE_DIR/active.out" &&
   [[ ! -e "$ACTIVE_RUN/apply_db_ru.log" ]] || rc=99
-record 'OJVM-prereq blokkeert ook vóór de eerste DB-RU-apply' 40 "$rc" "$CASE_DIR/active.out"
+record 'OJVM-prereq blokkeert ook vóór de eerste DB-RU-apply zonder zichtbare client' 40 "$rc" "$CASE_DIR/active.out"
 
-for stage in before_db before_ojvm; do
-  prepare_active_home_case "active-files-$stage"
-  printf '\nMOCK_RC_active_home_%s=20\n' "$stage" >>"$FIXTURE_ENV"
-  active_home_apply; rc=$?
-  grep -Fq 'result=BLOCKED|check=files' "$ACTIVE_RUN/last_error.txt" &&
-    grep -Fq 'libclntsh.so.19.1' "$ACTIVE_RUN/active_home_$stage.log" &&
-    [[ ! -e "$ACTIVE_RUN/apply_ojvm.log" ]] || rc=99
-  if [[ "$stage" == before_db ]]; then
-    [[ ! -e "$ACTIVE_RUN/apply_db_ru.log" ]] || rc=98
-  else
-    grep -Fq '|06_DB_BINARY_APPLIED|PARTIAL|PRE_BINARY_CHECK|' "$ACTIVE_RUN/state_history.log" || rc=98
-  fi
-  record "bestandsgebruik stopt $stage ondanks native PASSED" 40 "$rc" "$CASE_DIR/active.out"
-done
+setup_case client-precheck
+printf '\nMOCK_CLIENT_home_clients_precheck=true\nMOCK_RC_home_clients_precheck=1\n' >>"$FIXTURE_ENV"
+precheck CLIENT; rc=$?
+grep -Fq 'OPG_PRECHECK_FINDING|run_id=CLIENT|severity=WARN|id=HOME_CLIENT_ACTIVE' "$CASE_DIR/CLIENT.out" &&
+  grep -Fq 'OPG_PRECHECK_FINDING|run_id=CLIENT|severity=WARN|id=HOME_PROCESS_VISIBILITY_LIMITED' "$CASE_DIR/CLIENT.out" &&
+  grep -Fq 'pid=123|user="oracle"|process="sqlplus"|home=' "$CASE_DIR/CLIENT.out" &&
+  grep -Fxq 'FINDING|severity=WARN|id=HOME_CLIENT_ACTIVE' "$RUN_ROOT/CLIENT/precheck_result.psv" &&
+  ! grep -Fq HOME_CLIENT_ACTIVE "$RUN_ROOT/CLIENT/findings.psv" || rc=99
+record_precheck 'PRECHECK rapporteert client en beperkt proceszicht als WARN, met dezelfde status' 10 "$rc" "$CASE_DIR/CLIENT.out"
 
-for stage in before_db before_ojvm; do
-  prepare_active_home_case "active-incomplete-$stage"
-  printf '\nMOCK_RC_active_home_%s=30\n' "$stage" >>"$FIXTURE_ENV"
-  active_home_apply; rc=$?
-  grep -Fq 'result=UNKNOWN|check=files' "$ACTIVE_RUN/last_error.txt" &&
-    grep -Fq '|tool_exit_code=30|' "$ACTIVE_RUN/last_error.txt" &&
-    [[ ! -e "$ACTIVE_RUN/apply_ojvm.log" ]] || rc=99
-  if [[ "$stage" == before_db ]]; then
-    [[ ! -e "$ACTIVE_RUN/apply_db_ru.log" ]] || rc=98
-  else
-    grep -Fq '|06_DB_BINARY_APPLIED|PARTIAL|PRE_BINARY_CHECK|' "$ACTIVE_RUN/state_history.log" || rc=98
-  fi
-  record "onvolledig proceszicht geeft geen vrijgave $stage" 40 "$rc" "$CASE_DIR/active.out"
-done
+prepare_active_home_case active-advisory
+cat >>"$FIXTURE_ENV" <<'EOF'
 
-prepare_active_home_case active-timeout
-printf '\nMOCK_RC_active_home_before_db=124\n' >>"$FIXTURE_ENV"
+MOCK_CLIENT_home_clients_preapply=true
+MOCK_RC_home_clients_preapply=1
+MOCK_CLIENT_home_clients_before_db=true
+MOCK_RC_home_clients_before_db=124
+MOCK_CLIENT_home_clients_before_ojvm=true
+MOCK_RC_home_clients_before_ojvm=1
+EOF
 active_home_apply; rc=$?
-grep -Fq 'result=UNKNOWN|check=files' "$ACTIVE_RUN/last_error.txt" &&
-  grep -Fq '|tool_exit_code=124|' "$ACTIVE_RUN/last_error.txt" &&
-  [[ ! -e "$ACTIVE_RUN/apply_db_ru.log" ]] || rc=99
-record 'timeout op bestandscontrole geeft geen vrijgave' 40 "$rc" "$CASE_DIR/active.out"
+grep -Fq '"severity":"WARN","id":"HOME_CLIENT_ACTIVE"' "$ACTIVE_RUN/preapply_assessment.json" &&
+  grep -Fq '"severity":"WARN","id":"HOME_PROCESS_VISIBILITY_LIMITED"' "$ACTIVE_RUN/preapply_assessment.json" &&
+  grep -Fq '"status": "READY"' "$ACTIVE_RUN/preapply_assessment.json" &&
+  grep -Fq 'HOME_PROCESS_VISIBILITY_LIMITED|stage=before_db|Clientscan heeft beperkt proceszicht (exit 124)' "$CASE_DIR/active.out" &&
+  grep -Fq 'HOME_CLIENT_ACTIVE|stage=before_ojvm' "$CASE_DIR/active.out" &&
+  grep -Fq 'pid=123|user="oracle"|process="sqlplus"|home=' "$CASE_DIR/active.out" &&
+  ! grep -Fq '|OPG_RETRY:' "$ACTIVE_RUN/state_history.log" &&
+  [[ -e "$ACTIVE_RUN/apply_db_ru.log" && -e "$ACTIVE_RUN/apply_ojvm.log" ]] || rc=99
+record 'SQL*Plus en beperkte zichtbaarheid of timeout blokkeren PREAPPLY, RU en OJVM niet' 0 "$rc" "$CASE_DIR/active.out"
 
 prepare_active_home_case active-shutdown
 printf '\nMOCK_SHUTDOWN_STILL_ACTIVE=true\n' >>"$FIXTURE_ENV"
@@ -1190,16 +1183,29 @@ record 'onvolledige shutdown stopt ook de native prereq' 40 "$rc" "$CASE_DIR/act
 for state in OPATCH_READY 06_DB_BINARY_APPLIED; do
   prepare_active_home_case "active-resume-$state"
   if [[ "$state" == OPATCH_READY ]]; then
-    phase=OPATCH_UPGRADE; stage=before_db
+    phase=OPATCH_UPGRADE; stage=before_db; ojvm_log=apply_ojvm.log
   else
-    phase=DB_BINARY; stage=resume_ojvm
+    phase=DB_BINARY; stage=resume_ojvm; ojvm_log=apply_ojvm_resume.log
   fi
   sed -i "s/\"state\": \"03_PLAN_GENERATED\"/\"state\": \"$state\"/; s/\"phase\": \"PLAN\"/\"phase\": \"$phase\"/" "$ACTIVE_RUN/execution_state.json"
-  printf '\nMOCK_RC_active_home_%s=20\n' "$stage" >>"$FIXTURE_ENV"
+  printf '\nMOCK_CLIENT_home_clients_%s=true\nMOCK_RC_home_clients_%s=1\n' "$stage" "$stage" >>"$FIXTURE_ENV"
+  if [[ "$stage" == resume_ojvm ]]; then
+    before=$(active_run_state_and_approval_hashes)
+    for verdict in FAILED AMBIGUOUS; do
+      printf 'MOCK_PREREQ_active_files_resume_ojvm_39222882=%s\n' "$verdict" >>"$FIXTURE_ENV"
+      active_home_apply resume; rc=$?
+      grep -Fq '|status=PARTIAL|phase=PRE_BINARY_CHECK|' "$CASE_DIR/active.out" &&
+        grep -Fq 'BLOCKED|check=opatch|reason=prerequisite_' "$CASE_DIR/active.out" &&
+        [[ ! -e "$ACTIVE_RUN/$ojvm_log" && "$(active_run_state_and_approval_hashes)" == "$before" ]] || rc=99
+      record "RESUME respecteert OJVM-prereq $verdict en behoudt het RU-checkpoint" 40 "$rc" "$CASE_DIR/active.out"
+      sed -i '$d' "$FIXTURE_ENV"
+    done
+  fi
   active_home_apply resume; rc=$?
-  grep -Fq '|status=PARTIAL|phase=PRE_BINARY_CHECK|' "$CASE_DIR/active.out" &&
-    [[ ! -e "$ACTIVE_RUN/apply_db_ru.log" && ! -e "$ACTIVE_RUN/apply_ojvm_resume.log" ]] || rc=99
-  record "resume uit $state respecteert bestandscontrole" 40 "$rc" "$CASE_DIR/active.out"
+  grep -Fq "HOME_CLIENT_ACTIVE|stage=$stage" "$CASE_DIR/active.out" &&
+    [[ -e "$ACTIVE_RUN/$ojvm_log" ]] || rc=99
+  if [[ "$stage" == resume_ojvm && -e "$ACTIVE_RUN/apply_db_ru.log" ]]; then rc=99; fi
+  record "RESUME uit $state gaat na positieve OPatch-prereq door met client-WARN" 0 "$rc" "$CASE_DIR/active.out"
 done
 
 prepare_active_home_case ojvm-perl-resume
@@ -1248,22 +1254,25 @@ done
 
 prepare_active_home_case active-sequence
 active_home_apply; rc=$?
-actual=$(sed -nE 's/.*COMMAND_START\|label=((active_files|active_home|apply_db_ru|apply_ojvm|ojvm_perl_before_ojvm)[^|]*)\|.*/\1/p' "$ACTIVE_RUN/commands.log" | paste -sd, -)
-[[ "$actual" == active_files_before_db_39472050,active_files_before_db_39222882,active_home_before_db,apply_db_ru,active_files_before_ojvm_39222882,active_home_before_ojvm,ojvm_perl_before_ojvm,apply_ojvm ]] || rc=99
+actual=$(sed -nE 's/.*COMMAND_START\|label=((active_files|home_clients_before|apply_db_ru|apply_ojvm|ojvm_perl_before_ojvm)[^|]*)\|.*/\1/p' "$ACTIVE_RUN/commands.log" | paste -sd, -)
+[[ "$actual" == home_clients_before_db,active_files_before_db_39472050,active_files_before_db_39222882,apply_db_ru,home_clients_before_ojvm,active_files_before_ojvm_39222882,ojvm_perl_before_ojvm,apply_ojvm ]] || rc=99
 record 'vrijgegeven home behoudt de DB-RU en OJVM-volgorde' 0 "$rc" "$CASE_DIR/active.out"
 
 for stage in before_db before_ojvm; do
   prepare_active_home_case "retry-$stage" ol7
-  printf '\nMOCK_RC_active_home_%s=20\n' "$stage" >>"$FIXTURE_ENV"
+  patch=39472050
+  [[ "$stage" != before_ojvm ]] || patch=39222882
+  printf '\nMOCK_PREREQ_active_files_%s_%s=FAILED\nMOCK_CLIENT_home_clients_%s=true\n' "$stage" "$patch" "$stage" >>"$FIXTURE_ENV"
   active_home_apply; rc=$?
   grep -Fq 'OEM Retry : ALLOWED' "$CASE_DIR/active.out" &&
+    grep -Fq "CheckActiveFilesAndExecutables failed for patch $patch" "$CASE_DIR/active.out" &&
     grep -Fq 'pid=123' "$CASE_DIR/active.out" &&
     [[ ! -e "$ACTIVE_RUN/apply_ojvm.log" ]] || rc=99
   record "OEM markeert $stage als Failed met DBA-instructie" 40 "$rc" "$CASE_DIR/active.out"
   active_home_apply; rc=$?
   grep -Fq 'OEM Retry : ALLOWED' "$CASE_DIR/active.out" && [[ ! -e "$ACTIVE_RUN/apply_ojvm.log" ]] || rc=99
-  record "retry $stage blijft geblokkeerd zolang proces actief is" 40 "$rc" "$CASE_DIR/active.out"
-  sed -i "/^MOCK_RC_active_home_${stage}=/d" "$FIXTURE_ENV"
+  record "retry $stage blijft geblokkeerd zolang OPatch de prerequisite afwijst" 40 "$rc" "$CASE_DIR/active.out"
+  sed -i "/^MOCK_PREREQ_active_files_${stage}_${patch}=/d" "$FIXTURE_ENV"
   before=$(active_run_state_and_approval_hashes)
   set_platform_ol7_rhck
   active_home_apply; rc=$?
@@ -1294,11 +1303,11 @@ for stage in before_db before_ojvm; do
 done
 
 prepare_active_home_case retry-perl-late ol7
-printf '\nMOCK_RC_active_home_before_db=20\n' >>"$FIXTURE_ENV"
+printf '\nMOCK_PREREQ_active_files_before_db_39472050=FAILED\n' >>"$FIXTURE_ENV"
 active_home_apply; rc=$?
 grep -Fq 'OEM Retry : ALLOWED' "$CASE_DIR/active.out" || rc=99
 record 'retry before_db: readiness publiceert het checkpoint' 40 "$rc" "$CASE_DIR/active.out"
-sed -i '/^MOCK_RC_active_home_before_db=/d' "$FIXTURE_ENV"
+sed -i '/^MOCK_PREREQ_active_files_before_db_39472050=/d' "$FIXTURE_ENV"
 printf '\nMOCK_RC_ojvm_perl_before_ojvm=2\n' >>"$FIXTURE_ENV"
 active_home_apply; rc=$?
 grep -Fq '|status=BLOCKED|phase=PRE_BINARY_CHECK|' "$CASE_DIR/active.out" &&
@@ -1327,9 +1336,9 @@ record 'RESUME voltooit na herstel zonder RU of shutdown te herhalen' 0 "$rc" "$
 
 for case_name in approval window inventory media lock history binary; do
   prepare_active_home_case "retry-deny-$case_name"
-  printf '\nMOCK_RC_active_home_before_db=20\n' >>"$FIXTURE_ENV"
+  printf '\nMOCK_PREREQ_active_files_before_db_39472050=FAILED\n' >>"$FIXTURE_ENV"
   active_home_apply
-  sed -i '/^MOCK_RC_active_home_before_db=/d' "$FIXTURE_ENV"
+  sed -i '/^MOCK_PREREQ_active_files_before_db_39472050=/d' "$FIXTURE_ENV"
   expected=20
   case "$case_name" in
     approval) ACTIVE_TOKEN=$(approval ACTIVE "$(( $(date +%s) - 60 ))") ;;
@@ -1341,7 +1350,8 @@ for case_name in approval window inventory media lock history binary; do
     binary)
       printf '\nMOCK_RC_apply_db_ru=73\n' >>"$FIXTURE_ENV"
       active_home_apply; rc=$?
-      grep -Fq 'OEM Retry : NOT ALLOWED' "$CASE_DIR/active.out" || rc=99
+      grep -Fq 'OEM Retry : NOT ALLOWED' "$CASE_DIR/active.out" &&
+        grep -Fq 'exit_code=73' "$ACTIVE_RUN/commands.log" || rc=99
       record 'mislukte DB-RU na retry verbruikt checkpoint' 40 "$rc" "$CASE_DIR/active.out" ;;
   esac
   active_home_apply; rc=$?

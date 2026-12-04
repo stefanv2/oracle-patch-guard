@@ -381,13 +381,12 @@ opg_mock_command() {
         '') : >"$output_file" ;;
         *) printf '%s\n' "${!variable}" >>"$output_file" ;;
       esac ;;
-    active_home_before_*|active_home_resume_*)
-      case "$rc" in
-        "$EXIT_OK") printf 'ACTIVE_HOME_SCAN_CLEAR\n' >>"$output_file" ;;
-        "$EXIT_BLOCKED") printf 'LSOF_RESULT|exit_code=0\nACTIVE_HOME_FILE|pid=123|uid=1000|process="sqlplus"|file="%s/lib/libclntsh.so.19.1"\n' "$TARGET_ORACLE_HOME" >>"$output_file" ;;
-      esac ;;
-    preapply_active_home_visibility)
-      printf 'PROC_COVERAGE_CONFIRMED\n' >>"$output_file" ;;
+    home_clients_*)
+      variable="MOCK_CLIENT_${label}"
+      if [[ ${!variable:-false} == true ]]; then
+        printf 'ACTIVE_HOME_FILE|pid=123|user="oracle"|process="sqlplus"|home="%s"|file="%s/lib/libclntsh.so.19.1"\n' \
+          "$TARGET_ORACLE_HOME" "$TARGET_ORACLE_HOME" >>"$output_file"
+      fi ;;
     retry_inventory_before_db|retry_inventory_before_ojvm)
       if [[ "$label" == retry_inventory_before_ojvm ]]; then
         printf '%s;Database RU\n' "$DB_PATCH" >"$output_file"

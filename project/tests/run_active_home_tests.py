@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -28,185 +29,85 @@ def mapping(path, fd=b"mem"):
     return b"f" + fd + b"\0tREG\0n" + path + b"\0\n"
 
 
-def proc_fixture(root, uid=1001, command=b"app", maps=b"", threads=1, exe=None):
-    proc = root / "421"
-    proc.mkdir()
-    (proc / "status").write_bytes(
-        b"Uid:\t" + b"\t".join([str(uid).encode()] * 4) + b"\nThreads:\t" + str(threads).encode() + b"\n")
-    (proc / "comm").write_bytes(command + b"\n")
-    (proc / "maps").write_bytes(maps)
-    if exe is not None:
-        (proc / "exe").symlink_to(os.fsdecode(exe))
-    return proc
-
-
 class InspectionTests(unittest.TestCase):
-    def inspect_fixture(self, root, subject=os.fsdecode(HOME)):
-        empty_lsof = subprocess.CompletedProcess([], 1, b"", b"")
-        with patch.object(active_home, "PROC_ROOT", os.fsencode(root)), \
-                patch.object(active_home, "proc_pids", return_value=[b"421"]), \
-                patch.object(active_home.subprocess, "run", return_value=empty_lsof), \
-                contextlib.redirect_stdout(io.StringIO()) as evidence:
-            status = active_home.main(subject)
+    def inspect(self, rc=1, stdout=b"", stderr=b"", executables=(), denied=(), missing_lsof=False):
+        result = subprocess.CompletedProcess([], rc, stdout, stderr)
+        with tempfile.TemporaryDirectory(prefix="opg-active-proc.") as tmp:
+            root = Path(tmp)
+            for pid, path in executables:
+                directory = root / str(pid)
+                directory.mkdir()
+                if path is not None:
+                    (directory / "exe").symlink_to(os.fsdecode(path))
+            readlink = os.readlink
+
+            def read_executable(path):
+                if Path(path).parent.name in denied:
+                    raise PermissionError(errno.EACCES, "fixture: forbidden")
+                return readlink(path)
+
+            with patch.object(active_home, "PROC_ROOT", tmp), \
+                    patch.object(active_home, "readlink", side_effect=read_executable), \
+                    patch.object(active_home.subprocess, "run", return_value=result,
+                                 side_effect=FileNotFoundError("lsof") if missing_lsof else None), \
+                    patch.object(active_home.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="oracle")), \
+                    contextlib.redirect_stdout(io.StringIO()) as evidence:
+                status = active_home.main(os.fsdecode(HOME))
         return status, evidence.getvalue()
 
-    def test_same_uid_sd_pam_and_other_uid_denials_mean_unknown(self):
-        proc_file = active_home.proc_file
-        observer_uid = os.geteuid()
-        for uid, command, denied in ((observer_uid, b"(sd-pam)", errno.EACCES),
-                                     (observer_uid + 1, b"other-user", errno.EPERM)):
-            def deny_maps(proc_fd, name):
-                if name == b"maps":
-                    raise PermissionError(denied, "denied")
-                return proc_file(proc_fd, name)
-
-            for subject in (os.fsdecode(HOME), "--visibility"):
-                with self.subTest(uid=uid, subject=subject), tempfile.TemporaryDirectory() as tmp:
-                    proc_fixture(Path(tmp), uid=uid, command=command)
-                    with patch.object(active_home, "proc_file", side_effect=deny_maps):
-                        status, evidence = self.inspect_fixture(tmp, subject)
-                    self.assertEqual(status, 30)
-                    self.assertIn("PROC_COVERAGE_UNKNOWN|pid=421 entry=maps errno={}".format(denied), evidence)
-                    self.assertNotIn("PROC_COVERAGE_CONFIRMED", evidence)
-                    self.assertNotIn("ACTIVE_HOME_SCAN_CLEAR", evidence)
-
-    def test_other_uid_mapping_then_release_with_full_visibility(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = HOME + b"/bin/oracle"
-            mapped = b"1000-2000 r--p 00000000 00:01 123 " + path + b"\n"
-            baseline = b"2000-3000 r-xp 00000000 00:01 321 /usr/bin/python3\n"
-            proc = proc_fixture(Path(tmp), uid=2002, command=b"python3", maps=baseline + mapped,
-                                exe=b"/usr/bin/python3")
-            status, evidence = self.inspect_fixture(tmp)
-            self.assertEqual(status, 20)
-            self.assertIn('ACTIVE_HOME_FILE|pid=421|uid=2002|process="python3"', evidence)
-            self.assertIn(os.fsdecode(path), evidence)
-            (proc / "maps").write_bytes(baseline)
-            status, evidence = self.inspect_fixture(tmp)
-            self.assertEqual(status, 0)
-            self.assertIn("ACTIVE_HOME_SCAN_CLEAR", evidence)
-            self.assertEqual(self.inspect_fixture(tmp, "--visibility")[0], 0)
-
-    def test_maps_hit_survives_exe_permission_error(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            mapped = b"1000-2000 r--p 00000000 00:01 123 " + HOME + b"/bin/oracle\n"
-            proc_fixture(Path(tmp), maps=mapped)
-            with patch.object(active_home, "readlink", side_effect=PermissionError(errno.EACCES, "denied")):
-                status, evidence = self.inspect_fixture(tmp)
-            self.assertEqual(status, 20)
-            self.assertIn("ACTIVE_HOME_FILE", evidence)
-            self.assertIn("PROC_COVERAGE_UNKNOWN|pid=421 entry=exe", evidence)
-
-    def test_missing_proc_file_requires_exit_confirmation(self):
-        for condition, expected in (("gone", 0), ("live_without_maps_file", 30), ("lone_without_mappings", 0)):
-            with self.subTest(condition=condition), tempfile.TemporaryDirectory() as tmp:
-                if condition != "gone":
-                    proc = proc_fixture(Path(tmp))
-                    if condition == "live_without_maps_file":
-                        (proc / "maps").unlink()
-                status, _ = self.inspect_fixture(tmp)
-                self.assertEqual(status, expected)
-
-    def test_pid_exits_after_directory_open(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            proc_fixture(Path(tmp))
-            for confirmation, expected in ((ProcessLookupError(errno.ESRCH, "exited"), 0),
-                                           (PermissionError(errno.EACCES, "denied"), 30)):
-                with self.subTest(confirmation=confirmation), \
-                        patch.object(active_home, "proc_file",
-                                     side_effect=(FileNotFoundError(errno.ENOENT, "maps"), confirmation)):
-                    self.assertEqual(self.inspect_fixture(tmp)[0], expected)
-
-    def test_no_executable_with_surviving_threads_is_unknown(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            proc_fixture(Path(tmp), threads=2)
-            status, evidence = self.inspect_fixture(tmp)
-            self.assertEqual(status, 30)
-            self.assertIn("PROC_COVERAGE_UNKNOWN|pid=421 entry=exe", evidence)
-
-    def test_proc_mount_that_hides_pids_is_unknown(self):
-        mountinfo = b"21 20 0:15 / /proc rw,nosuid - proc proc rw,hidepid=2\n"
-        with patch.object(active_home, "readlink", side_effect=(active_home.INITIAL_PID_NAMESPACE,
-                          str(os.getpid()).encode("ascii"))), \
-                patch("builtins.open", return_value=io.BytesIO(mountinfo)), \
-                contextlib.redirect_stdout(io.StringIO()) as evidence:
-            self.assertEqual(active_home.main("--visibility"), 30)
-            self.assertIn("FILE_INSPECTION_UNKNOWN", evidence.getvalue())
-
-    def test_local_proc_inspection_refuses_nested_or_unbound_pid_view(self):
-        for links in ((b"pid:[999]",), (active_home.INITIAL_PID_NAMESPACE, b"0")):
-            with self.subTest(links=links), patch.object(active_home, "readlink", side_effect=links), \
-                    patch("builtins.open") as mountinfo, contextlib.redirect_stdout(io.StringIO()) as evidence:
-                self.assertEqual(active_home.main("--visibility"), 30)
-                self.assertNotIn("PROC_COVERAGE_CONFIRMED", evidence.getvalue())
-                mountinfo.assert_not_called()
-
-    def inspect(self, rc, output=b"", stderr=b"", proc=(set(), None)):
-        result = subprocess.CompletedProcess([], rc, output, stderr)
-        evidence = io.StringIO()
-        with patch.object(active_home.subprocess, "run", return_value=result) as command, \
-                patch.object(active_home, "scan_proc", return_value=proc) as scan, \
-                contextlib.redirect_stdout(evidence):
-            status = active_home.main(os.fsdecode(HOME))
-        command.assert_called_once_with(
-            ["lsof", "-nP", "-a", "-d", "txt,mem,DEL", "-F0pcuftn"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
-        return status, evidence.getvalue(), scan.call_count
-
     def test_external_executable_with_target_mappings(self):
-        stdout = PROCESS + mapping(b"/usr/bin/python3", b"txt")
-        for name in (b"libclntsh.so.19.1", b"libsqlplus.so", b"libother.so"):
-            stdout += mapping(HOME + b"/lib/" + name)
-        status, evidence, proc_calls = self.inspect(0, stdout)
-        self.assertEqual(status, 20)
-        self.assertEqual(proc_calls, 0)
-        self.assertEqual(evidence.count("ACTIVE_HOME_FILE|pid=421|uid=1001|process=\"python3\""), 3)
-        self.assertIn("libother.so", evidence)
-
-    def test_deleted_mapping(self):
-        status, evidence, _ = self.inspect(0, PROCESS + mapping(HOME + b"/other.so (deleted)", b"DEL"))
-        self.assertEqual(status, 20)
-        self.assertIn("other.so (deleted)", evidence)
-
-    def test_other_home_with_same_prefix(self):
-        stdout = PROCESS + mapping(HOME + b"0/bin/sqlplus", b"txt")
-        status, evidence, proc_calls = self.inspect(0, stdout)
+        data = PROCESS + mapping(b"/usr/bin/python3", b"txt")
+        data += mapping(HOME + b"/lib/libclntsh.so.19.1") + mapping(HOME + b"/lib/libsqlplus.so")
+        status, evidence = self.inspect(0, data)
         self.assertEqual(status, 0)
-        self.assertEqual(proc_calls, 1)
-        self.assertIn("ACTIVE_HOME_SCAN_CLEAR", evidence)
+        self.assertEqual(evidence.count("ACTIVE_HOME_FILE|pid=421"), 1)
+        self.assertIn('user="oracle"|process="python3"|home="/opt/oracle/dbhome_1"', evidence)
+        self.assertIn("libclntsh.so.19.1", evidence)
 
-    def test_empty_exit_one_requires_proc_corroboration(self):
-        self.assertEqual(self.inspect(1)[0], 0)
-        status, evidence, calls = self.inspect(1, proc=(set(), "pid=17 errno=13"))
-        self.assertEqual(status, 30)
-        self.assertEqual(calls, 1)
-        self.assertIn("PROC_COVERAGE_UNKNOWN", evidence)
+    def test_lsof_hit_is_kept_with_limited_visibility(self):
+        status, evidence = self.inspect(
+            0, PROCESS + mapping(HOME + b"/lib/library.so (deleted)", b"DEL"),
+            stderr=b"lsof: permission denied", executables=[(1, None), (421, None)], denied=("1", "421"))
+        self.assertEqual(status, 1)
+        self.assertIn("ACTIVE_HOME_FILE|pid=421", evidence)
+        self.assertIn("PROC_VISIBILITY_LIMITED|uninspected_pids=2", evidence)
+        self.assertIn("LSOF_DIAGNOSTIC", evidence)
 
-    def test_silent_lsof_omission_can_be_detected_via_proc(self):
-        hit = (23, 101, b"oracle", HOME + b"/lib/additional.so")
-        status, evidence, _ = self.inspect(1, proc=({hit}, "pid=17 errno=13"))
-        self.assertEqual(status, 20)
-        self.assertIn("additional.so", evidence)
+    def test_direct_sqlplus_is_seen_without_lsof_and_deduplicated_with_lsof(self):
+        direct = [(421, HOME + b"/bin/sqlplus")]
+        for missing_lsof in (False, True):
+            with self.subTest(missing_lsof=missing_lsof):
+                status, evidence = self.inspect(0, PROCESS + mapping(HOME + b"/lib/client.so"),
+                                                executables=direct, missing_lsof=missing_lsof)
+                self.assertEqual(status, int(missing_lsof))
+                self.assertEqual(evidence.count("ACTIVE_HOME_FILE|pid=421"), 1)
+                self.assertIn('process="sqlplus"', evidence)
 
-    def test_unreliable_results(self):
+    def test_database_listener_and_other_home_are_excluded(self):
+        data = PROCESS + mapping(HOME + b"/bin/oracle", b"txt") + mapping(HOME + b"/lib/server.so")
+        data += PROCESS.replace(b"421", b"422") + mapping(HOME + b"/lib/listener.so")
+        data += PROCESS.replace(b"421", b"423") + mapping(HOME + b"0/bin/sqlplus", b"txt")
+        status, evidence = self.inspect(0, data, executables=[(422, HOME + b"/bin/tnslsnr")])
+        self.assertEqual(status, 0)
+        self.assertNotIn("ACTIVE_HOME_FILE", evidence)
+
+    def test_disappeared_process_and_empty_lsof_do_not_assert_clear(self):
+        status, evidence = self.inspect(executables=[(421, None)])
+        self.assertEqual(status, 0)
+        self.assertNotIn("ACTIVE_HOME_FILE", evidence)
+        self.assertNotIn("CLEAR", evidence)
+
+    def test_invalid_results_are_limited(self):
         cases = [
-            (0, b"", b""), (0, b"unrecognizable", b""),
-            (0, PROCESS + b"fmem\0tREG\0", b""),
-            (1, PROCESS, b""), (2, b"", b""), (124, b"", b""),
-            (1, b"", b"lsof: permission denied"),
+            (0, b""), (0, b"unrecognizable"), (0, PROCESS + b"fmem\0tREG\0"),
+            (1, PROCESS), (2, b""), (124, b""),
         ]
-        for rc, stdout, stderr in cases:
-            with self.subTest(rc=rc, stdout=stdout, stderr=stderr):
-                status, evidence, calls = self.inspect(rc, stdout, stderr)
-                self.assertEqual(status, 30)
-                self.assertEqual(calls, 0)
-                self.assertNotIn("ACTIVE_HOME_SCAN_CLEAR", evidence)
+        for rc, data in cases:
+            with self.subTest(rc=rc, data=data):
+                status, evidence = self.inspect(rc, data)
+                self.assertEqual(status, 1)
+                self.assertIn("LSOF_VISIBILITY_LIMITED", evidence)
 
-    def test_missing_lsof(self):
-        with patch.object(active_home.subprocess, "run", side_effect=FileNotFoundError("lsof")), \
-                contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(active_home.main(os.fsdecode(HOME)), 30)
 
     @unittest.skipUnless(shutil.which("lsof"), "lsof ontbreekt voor live fixture")
     def test_live_external_mapping(self):
@@ -223,7 +124,7 @@ class InspectionTests(unittest.TestCase):
                     evidence = io.StringIO()
                     with contextlib.redirect_stdout(evidence):
                         status = active_home.main(tmp)
-                    self.assertEqual(status, 20, evidence.getvalue())
+                    self.assertIn(status, (0, 1), evidence.getvalue())
                     self.assertIn("pid={}".format(process.pid), evidence.getvalue())
                     self.assertIn(str(path), evidence.getvalue())
                 finally:
@@ -258,7 +159,7 @@ class NativePrerequisiteTests(unittest.TestCase):
 
 
 class PrecheckTests(unittest.TestCase):
-    def find_processes(self, client):
+    def find_processes(self, sid):
         source = (PROJECT / "patchGD_guard.sh").read_text()
         function = source.split("\ndetect_home_processes() {", 1)[1].split("\n}", 1)[0]
         script = r'''
@@ -268,16 +169,13 @@ RUN_DIR=$2
 unset OPG_TEST_MODE
 opg_add_finding() { printf '%s|%s\n' "$1" "$2"; }
 opg_manifest_sids() { printf 'TESTDB\n'; }
-type() { return 1; }
-''' + "detect_home_processes() {" + function + "\n}\ndetect_home_processes precheck\n"
+''' + "detect_home_processes() {" + function + "\n}\ndetect_home_processes\n"
         with tempfile.TemporaryDirectory(prefix="opg-precheck-proc.") as tmp:
             home = Path(tmp) / "dbhome"
             run = Path(tmp) / "run"
             (home / "bin").mkdir(parents=True)
             run.mkdir()
-            processes = [("oracle", "ora_pmon_TESTDB"), ("tnslsnr", "tnslsnr")]
-            if client:
-                processes.append(("sqlplus", "sqlplus"))
+            processes = [("oracle", "ora_pmon_" + sid), ("tnslsnr", "tnslsnr")]
             with contextlib.ExitStack() as stack:
                 for binary, name in processes:
                     executable = home / "bin" / binary
@@ -286,17 +184,17 @@ type() { return 1; }
                     stack.callback(process.terminate)
                 output = subprocess.check_output(["bash", "-c", script, "_", str(home), str(run)])
                 evidence = (run / "home_processes.txt").read_text()
-                self.assertIn("/bin/oracle|ora_pmon_TESTDB", evidence)
+                self.assertIn("/bin/oracle|ora_pmon_" + sid, evidence)
                 self.assertIn("/bin/tnslsnr|tnslsnr", evidence)
                 return output
 
     def test_database_and_listener_are_expected(self):
-        output = self.find_processes(False)
+        output = self.find_processes("TESTDB")
         self.assertNotIn(b"HOME_CLIENT_ACTIVE", output)
         self.assertNotIn(b"BLOCKED", output)
 
-    def test_sqlplus_is_conditional(self):
-        self.assertIn(b"CONDITIONAL|HOME_CLIENT_ACTIVE", self.find_processes(True))
+    def test_unexpected_database_is_still_blocked(self):
+        self.assertIn(b"BLOCKED|UNEXPECTED_DATABASE", self.find_processes("UNEXPECTED"))
 
 
 if __name__ == "__main__":

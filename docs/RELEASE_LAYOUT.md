@@ -19,7 +19,6 @@ releases/<unieke-release-id>/
 │   ├── opg_assess_task.sh
 │   ├── opg_stage_approval.sh
 │   ├── opg_blackout.py
-│   ├── opg_active_home_inspect.py
 │   ├── opg_bootstrap_host.sh
 │   ├── opg_build_artifact_manifest.py
 │   ├── opg_context_root.sh

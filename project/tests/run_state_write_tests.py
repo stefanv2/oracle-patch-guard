@@ -249,12 +249,23 @@ CURRENT_STATE=05_DATABASES_STOPPED; CURRENT_PHASE=STOP_DATABASES
 TARGET_ORACLE_HOME="$RUN_DIR/dbhome"
 opg_write_state 05_DATABASES_STOPPED STOP_DATABASES
 opg_sync_path() { return 1; }
-if record_binary_readiness BLOCKED opatch 111 0 "$RUN_DIR/prereq.log" prerequisite_failed 2>"$RUN_DIR/error"; then
+if record_binary_readiness BLOCKED opatch 111 0 "$RUN_DIR/prereq.log" prerequisite_failed before_db 2>"$RUN_DIR/error"; then
   exit 1
 fi
 [[ "$OPG_STATE_WRITE_FAILED" == true && "$CURRENT_STATE:$CURRENT_PHASE" == 05_DATABASES_STOPPED:STOP_DATABASES ]]
 grep -q 'STATE_PUBLICATION_FAILED' "$RUN_DIR/error"
 """, ("record_binary_readiness",)))
+    checks.append(expect_failure("unconfirmed shutdown stops before client diagnostics and OPatch", """
+CURRENT_STATE=05_DATABASES_STOPPED; CURRENT_PHASE=STOP_DATABASES
+opg_write_state 05_DATABASES_STOPPED STOP_DATABASES
+check_binary_readiness_tools() { :; }
+verify_manifest_databases_stopped() { return "$EXIT_UNKNOWN"; }
+report_home_clients() { touch "$RUN_DIR/client-check"; }
+opg_run_capture() { touch "$RUN_DIR/opatch"; }
+if require_binary_home_ready before_db 111 222 >"$RUN_DIR/result"; then exit 1; fi
+[[ ! -e "$RUN_DIR/client-check" && ! -e "$RUN_DIR/opatch" ]]
+grep -q 'BLOCKED|check=shutdown|reason=shutdown_unconfirmed' "$RUN_DIR/result"
+""", ("record_binary_readiness", "require_binary_home_ready")))
     checks.append(expect_failure("retry cannot launch patch if checkpoint consumption fails", """
 CURRENT_STATE=PARTIAL; CURRENT_PHASE=PRE_BINARY_CHECK
 TARGET_ORACLE_HOME="$RUN_DIR/dbhome"; PATCH_ROOT="$RUN_DIR/media"; MONTH=M

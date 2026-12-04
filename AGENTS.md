@@ -60,3 +60,14 @@ om de hieronder vastgelegde veiligheidsgrenzen te overschrijden.
 - Bewaar bij fouten de beschikbare evidence en rapporteer de laatst bewezen
   status. Forceer geen vervolgstap bij `BLOCKED`, `UNKNOWN`, `PARTIAL` of
   `MANUAL_INTERVENTION_REQUIRED`.
+
+## Active Home-clientdetectie
+
+- Rapporteer actieve Oracle Home-clients en onvolledig proceszicht uitsluitend
+  als waarschuwing in PRECHECK, PREAPPLY en na bevestigde shutdown. Deze
+  diagnose bepaalt de patchstatus niet.
+- OPatch is leidend voor de technische controle op actieve bestanden en
+  executables. Een negatieve of onduidelijke OPatch-uitkomst en een
+  onbevestigde database- of listener-shutdown blijven blokkerend.
+- Voor alle overige verplichte controles geldt onverkort het bestaande
+  fail-closed-principe.
