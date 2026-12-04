@@ -1803,7 +1803,7 @@ verify_manifest_databases_stopped() {
     done <<<"$pids"
   done < <(opg_manifest_sids)
   while IFS= read -r listener; do
-    listener_running_from_target_home "$listener" && return "$EXIT_BLOCKED"
+    listener_shutdown_status "$listener" || return "$?"
   done < <(manifest_listeners)
   return 0
 }
@@ -2250,22 +2250,31 @@ stop_original_listeners() {
       return 1
     fi
     if [[ "$DRY_RUN" != true && ${OPG_TEST_MODE:-0} != 1 ]] && ! wait_for_listener_stopped "$listener"; then
-      opg_mark_failure PARTIAL STOP_LISTENER "Listener ${listener} draait na de begrensde stop-wachttijd nog steeds." 1
+      opg_mark_failure PARTIAL STOP_LISTENER "Stop van listener ${listener} is na de begrensde wachttijd niet bevestigd." 1
       return 1
     fi
   done < <(manifest_listeners)
 }
 
 wait_for_listener_stopped() {
-  local listener=$1 started now deadline
+  local listener=$1 started now deadline rc status
   started=$(date +%s); deadline=$((started + LISTENER_STOP_TIMEOUT_SECONDS))
   opg_log INFO "LISTENER_STOP_WAIT_START|listener=${listener}|timeout_seconds=${LISTENER_STOP_TIMEOUT_SECONDS}"
-  while listener_running_from_target_home "$listener"; do
+  while :; do
+    rc=0
+    listener_shutdown_status "$listener" || rc=$?
     now=$(date +%s)
-    (( now < deadline )) || { opg_log ERROR "LISTENER_STOP_WAIT_END|listener=${listener}|status=TIMEOUT|duration_seconds=$((now-started))"; return 1; }
+    case "$rc" in
+      0) opg_log INFO "LISTENER_STOP_WAIT_END|listener=${listener}|status=STOPPED|duration_seconds=$((now-started))"; return 0 ;;
+      "$EXIT_BLOCKED") status=TIMEOUT ;;
+      *) status=UNKNOWN ;;
+    esac
+    if (( now >= deadline )); then
+      opg_log ERROR "LISTENER_STOP_WAIT_END|listener=${listener}|status=${status}|duration_seconds=$((now-started))"
+      return 1
+    fi
     sleep "$LISTENER_POLL_SECONDS"
   done
-  now=$(date +%s); opg_log INFO "LISTENER_STOP_WAIT_END|listener=${listener}|status=STOPPED|duration_seconds=$((now-started))"
 }
 
 listener_status_has_ready_service() {
@@ -2392,6 +2401,31 @@ listener_running_from_target_home() {
     [[ " $cmdline " == *" ${listener} "* ]] && return 0
   done
   return 1
+}
+
+listener_shutdown_status() {
+  local listener=$1 pids pid exe cmdline rc=0 unconfirmed=false
+  pids=$(pgrep -x tnslsnr) || rc=$?
+  case "$rc" in
+    0) ;;
+    1) return 0 ;; # No listener PID found.
+    *) return "$EXIT_UNKNOWN" ;;
+  esac
+
+  while IFS= read -r pid; do
+    [[ "$pid" =~ ^[0-9]+$ ]] || return "$EXIT_UNKNOWN"
+    exe=$(readlink -- "/proc/$pid/exe" 2>/dev/null) || exe=''
+    if [[ -n "$exe" && "${exe% (deleted)}" != "$TARGET_ORACLE_HOME/bin/tnslsnr" ]]; then continue; fi
+    if ! cmdline=$(tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline") || [[ -z "$cmdline" ]]; then
+      unconfirmed=true
+      continue
+    fi
+    [[ " $cmdline " == *" ${listener} "* ]] || continue
+    [[ -z "$exe" ]] || return "$EXIT_BLOCKED"
+    unconfirmed=true
+  done <<<"$pids"
+
+  [[ "$unconfirmed" == false ]] || return "$EXIT_UNKNOWN"
 }
 
 listener_running_wrong_home() {
