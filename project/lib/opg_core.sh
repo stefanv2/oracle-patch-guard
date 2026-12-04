@@ -10,6 +10,7 @@ readonly EXIT_OK=0 EXIT_CONDITIONAL=10 EXIT_BLOCKED=20 EXIT_UNKNOWN=30 \
   EXIT_PARTIAL=40 EXIT_MANUAL=50 EXIT_ALREADY_RUNNING=60 EXIT_INVALID_PARAMS=70
 
 opg_now() { date -u '+%Y-%m-%dT%H:%M:%SZ'; }
+OPG_PRESERVE_RECOVERY_REASON=false
 
 opg_json_escape() {
   local value=${1-}
@@ -201,6 +202,7 @@ opg_mark_failure() {
   local state=$1 phase=$2 message=$3 code=${4:-1}
   local failed=0
   opg_log ERROR "$message"
+  [[ ${OPG_PRESERVE_RECOVERY_REASON:-false} != true ]] || return 0
   opg_write_state "$state" "$phase" "" "$message" "$code" || failed=1
   if ! printf '%s\n' "$message" >"${RUN_DIR}/last_error.txt"; then
     printf 'ERROR: LAST_ERROR_WRITE_FAILED|phase=%s|manual_intervention_required=true\n' "$phase" >&2
@@ -348,7 +350,7 @@ opg_mock_command() {
       printf 'Patch %s : applied\n' "${DB_PATCH:-0}" >>"$output_file" ;;
     opatch_lsinventory_after|opatch_upgrade_inventory|verify_ojvm|verify_ojvm_resume)
       printf 'Oracle Database 19c\nPatch %s : applied\nPatch %s : applied\n' "${DB_PATCH:-0}" "${OJVM_PATCH:-0}" >>"$output_file" ;;
-    resume_inventory)
+    resume_inventory|resume_oem_inventory)
       if [[ ${MOCK_RESUME_INVENTORY:-DB_ONLY} == BOTH ]]; then
         printf 'Patch %s : applied\nPatch %s : applied\n' "${DB_PATCH:-0}" "${OJVM_PATCH:-0}" >>"$output_file"
       else

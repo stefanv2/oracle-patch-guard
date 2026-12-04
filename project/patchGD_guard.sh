@@ -1681,12 +1681,13 @@ report_approval_blocked() {
 verify_database_state_unchanged() {
   local sid expected_running current_running output expected_role expected_mode expected_pdb expected_services current_role current_mode current_pdb current_services
   local pmon_pid pmon_exe component_invalid asm_files baseline
+  local inventory=${1:-${RUN_DIR}/preapply_inventory.txt} phase=${2:-preapply}
   if [[ ${OPG_TEST_MODE:-0} == 1 ]]; then
     [[ ${MOCK_ENVIRONMENT_CHANGED:-false} != true && ${MOCK_PREAPPLY_DATAPUMP:-false} != true && ${MOCK_PREAPPLY_SQLPATCH_ERROR:-false} != true && ${MOCK_UNEXPECTED_DATABASE:-false} != true && ${MOCK_REGISTRY_PREAPPLY_CHANGED:-false} != true ]]
     return $?
   fi
   baseline=$(opg_database_baseline_file)
-  : >"${RUN_DIR}/registry_components_preapply.psv"
+  : >"${RUN_DIR}/registry_components_${phase}.psv"
   while IFS= read -r sid; do
     expected_running=$(opg_read_original_state "$sid" running); current_running=false
     pgrep -f "ora_pmon_${sid}([^A-Za-z0-9_]|$)" >/dev/null 2>&1 && current_running=true
@@ -1695,8 +1696,8 @@ verify_database_state_unchanged() {
     pmon_pid=$(pgrep -f "ora_pmon_${sid}([^A-Za-z0-9_]|$)" | head -1)
     pmon_exe=$(readlink -f "/proc/${pmon_pid}/exe" 2>/dev/null || true)
     [[ "$pmon_exe" == "$TARGET_ORACLE_HOME/bin/oracle" ]] || return 1
-    output="${RUN_DIR}/preapply_recheck_${sid}.log"
-    opg_sqlplus "$sid" "preapply_recheck_${sid}" "${RUN_DIR}/inventory.sql" "$output" && opg_verify_command_success_text "$output" || return 1
+    output="${RUN_DIR}/${phase}_recheck_${sid}.log"
+    opg_sqlplus "$sid" "${phase}_recheck_${sid}" "${RUN_DIR}/inventory.sql" "$output" && opg_verify_command_success_text "$output" || return 1
     expected_role=$(awk -F, -v sid="\"${sid}\"" '$1==sid{v=$5;gsub(/^"|"$/,"",v);print v;exit}' "$baseline")
     expected_mode=$(opg_read_original_state "$sid" open_mode)
     expected_pdb=$(opg_read_original_state "$sid" pdb_status)
@@ -1707,9 +1708,9 @@ verify_database_state_unchanged() {
     [[ "$expected_role" == "$current_role" && "$expected_mode" == "$current_mode" && "$expected_pdb" == "$current_pdb" && "$expected_services" == "$current_services" ]] || return 1
     component_invalid=$(grep '^COMPONENT_INVALID|' "$output" | tail -1 | cut -d'|' -f2)
     asm_files=$(grep '^ASM_FILES|' "$output" | tail -1 | cut -d'|' -f2)
-    validate_sqlpatch_readiness_output "$output" "${RUN_DIR}/sqlpatch_readiness_preapply_${sid}.psv" "${RUN_DIR}/preapply_inventory.txt" || return 1
+    validate_sqlpatch_readiness_output "$output" "${RUN_DIR}/sqlpatch_readiness_${phase}_${sid}.psv" "$inventory" || return 1
     [[ "$component_invalid" == 0 && "$asm_files" == 0 && "$current_role" == PRIMARY ]] || return 1
-    compare_registry_with_baseline "$sid" "$(opg_read_original_state "$sid" cdb)" "$output" preapply || return 1
+    compare_registry_with_baseline "$sid" "$(opg_read_original_state "$sid" cdb)" "$output" "$phase" || return 1
   done < <(opg_manifest_sids)
   verify_no_unexpected_home_processes
 }
@@ -1845,6 +1846,53 @@ verify_resume_listener_progress() {
   return 0
 }
 
+verify_oem_refresh_history() {
+  local state="$RUN_DIR/execution_state.json" history="$RUN_DIR/state_history.log"
+  [[ -f "$state" && ! -L "$state" && -f "$history" && ! -L "$history" ]] || return 1
+  /usr/bin/python3 -I - "$state" "$history" "$RUN_ID" "$HOST_NAME" "$TARGET_ORACLE_HOME" <<'PY'
+import json, re, sys
+
+def unique(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("duplicate state field")
+    return data
+
+def valid(row):
+    return (len(row) == 7 and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", row[0])
+            and row[4:6] == ["", "1"])
+
+state, history, run, host, home = sys.argv[1:]
+with open(state, encoding="utf-8") as source:
+    data = json.load(source, object_pairs_hook=unique)
+with open(history, encoding="utf-8") as source:
+    rows = [line[:-1].split("|", 6) if line.endswith("\n") else [] for line in source]
+manual = "MANUAL_INTERVENTION_REQUIRED"
+if (not isinstance(data, dict) or
+        (data.get("schema_version"), data.get("run_id"), data.get("hostname"),
+         data.get("target_oracle_home"), data.get("state"), data.get("sid"), data.get("exit_code"))
+        != (1, run, host, home, manual, "", 1) or not rows or not valid(rows[-1]) or
+        rows[-1] != [data.get("timestamp"), data.get("previous_state"), manual,
+                     data.get("phase"), "", "1", data.get("command")]):
+    sys.exit(1)
+
+# Old RESUME attempts could replace the phase without advancing the run.
+while rows and valid(rows[-1]) and rows[-1][1:4] == [manual, manual, "RESUME"]:
+    rows.pop()
+if (not rows or not valid(rows[-1]) or rows[-1][2:4] != [manual, "OEM_REFRESH"] or
+        rows[-1][6] not in ("OEM-upload is mislukt.",
+                            "OEM-upload kon niet worden uitgevoerd: EMCTL_PATH ontbreekt.")):
+    sys.exit(1)
+
+previous = rows.pop()[1]
+while previous in (manual, "PARTIAL"):
+    if not rows or not valid(rows[-1]) or rows[-1][2:4] != [previous, "VALIDATION"]:
+        sys.exit(1)
+    previous = rows.pop()[1]
+sys.exit(0 if previous == "10_UTLRP_COMPLETE" else 1)
+PY
+}
+
 verify_resume_environment() {
   verify_static_context_unchanged || return 1
   case "$CURRENT_STATE:$CURRENT_PHASE" in
@@ -1853,6 +1901,10 @@ verify_resume_environment() {
     PARTIAL:START_DATABASES) verify_resume_start_progress ;;
     PARTIAL:START_LISTENER) verify_resume_listener_progress ;;
     08_DATABASES_STARTED:*|PARTIAL:DATAPATCH|09_DATAPATCH_COMPLETE:*|PARTIAL:UTLRP|10_UTLRP_COMPLETE:*|PARTIAL:VALIDATION|MANUAL_INTERVENTION_REQUIRED:VALIDATION) verify_database_state_unchanged ;;
+    MANUAL_INTERVENTION_REQUIRED:OEM_REFRESH|MANUAL_INTERVENTION_REQUIRED:RESUME)
+      # This recovery checks the database against fresh post-patch inventory,
+      # after the original approval has been verified.
+      [[ ${OPG_PRESERVE_RECOVERY_REASON:-false} == true ]] || return 2 ;;
     12_COMPLETE:*) return 0 ;;
     *) return 2 ;;
   esac
@@ -2563,6 +2615,27 @@ validate_datapatch_sqlpatch() {
     validate_datapatch_sqlpatch_output "$sid" "$output"
 }
 
+verify_oem_refresh_patch_status() {
+  local inventory="$RUN_DIR/resume_oem_inventory.log" sid sqlpatch_output
+  if ! opg_run_capture resume_oem_inventory "$inventory" "$TARGET_ORACLE_HOME/OPatch/opatch" lsinventory -detail ||
+     ! opg_verify_command_success_text "$inventory" ||
+     ! inventory_contains_patch "$inventory" "$DB_PATCH" || ! inventory_contains_patch "$inventory" "$OJVM_PATCH"; then
+    opg_log ERROR 'OEM_REFRESH_RESUME_BLOCKED|check=binary_inventory'
+    return 1
+  fi
+  while IFS= read -r sid; do
+    [[ "$(opg_read_original_state "$sid" running)" == true ]] || continue
+    # Reuse the evidence recorded before restoring the original PDB states.
+    sqlpatch_output="${RUN_DIR}/validation_sqlpatch_${sid}.log"
+    if ! opg_completion_marker_valid "${RUN_DIR}/validation_sqlpatch_${sid}.complete" "$sqlpatch_output" "$sid" sqlpatch_validation ||
+       ! validate_datapatch_sqlpatch_output "$sid" "$sqlpatch_output"; then
+      opg_log ERROR "OEM_REFRESH_RESUME_BLOCKED|check=sqlpatch|sid=$sid"
+      return 1
+    fi
+  done < <(opg_manifest_sids)
+  verify_database_state_unchanged "$inventory" resume_oem
+}
+
 restore_pdb_state() {
   local sid=$1 states entry pdb mode current_mode sql_file output before_sql before_output after_output
   local expected_count=0 current_count=0 alter_count=0 restore_rc=0
@@ -3173,6 +3246,8 @@ run_utlrp_all() {
 validate_all() {
   local sid running output failed=0 expected_services current_services expected_pdb current_pdb role mode cdb listener
   local expected_role expected_mode expected_cdb invalid_before invalid_after baseline sqlpatch_output sqlpatch_marker
+  local refresh_label=oem_refresh
+  if [[ ${OPG_PRESERVE_RECOVERY_REASON:-false} == true ]]; then refresh_label=resume_oem_refresh; fi
   baseline=$(opg_database_baseline_file)
   printf 'SID,ORACLE_HOME,oratab_autostart,instance_running,database_role,open_mode,CDB,PDB_status,listener,services\n' >"${RUN_DIR}/database_state_after.csv"
   printf 'SID,patch_id,status,action_time,action,container_id,container_name\n' >"${RUN_DIR}/sqlpatch_after.csv"
@@ -3217,18 +3292,20 @@ validate_all() {
   (( failed == 0 )) || { opg_mark_failure MANUAL_INTERVENTION_REQUIRED VALIDATION "Eindvalidatie is niet voor iedere database geslaagd." 1; return 1; }
   opg_run_capture opatch_lsinventory_after "${RUN_DIR}/inventory_after.txt" "$TARGET_ORACLE_HOME/OPatch/opatch" lsinventory -detail || { opg_mark_failure MANUAL_INTERVENTION_REQUIRED VALIDATION "Inventory-after is mislukt." 1; return 1; }
   if [[ -n "$EMCTL_PATH" && -x "$EMCTL_PATH" ]]; then
-    if ! opg_run_capture oem_refresh "${RUN_DIR}/oem_refresh.log" "$EMCTL_PATH" upload agent ||
-       ! opg_verify_command_success_text "${RUN_DIR}/oem_refresh.log" 'EMD upload error|failed|error uploading'; then
+    if ! opg_run_capture "$refresh_label" "${RUN_DIR}/${refresh_label}.log" "$EMCTL_PATH" upload agent ||
+       ! opg_verify_command_success_text "${RUN_DIR}/${refresh_label}.log" 'EMD upload error|failed|error uploading'; then
       opg_mark_failure MANUAL_INTERVENTION_REQUIRED OEM_REFRESH "OEM-upload is mislukt." 1
       return 1
     fi
   else
-    printf 'EMCTL_PATH_NOT_CONFIGURED\n' >"${RUN_DIR}/oem_refresh.log"
+    printf 'EMCTL_PATH_NOT_CONFIGURED\n' >"${RUN_DIR}/${refresh_label}.log"
     opg_mark_failure MANUAL_INTERVENTION_REQUIRED OEM_REFRESH "OEM-upload kon niet worden uitgevoerd: EMCTL_PATH ontbreekt." 1
     return 1
   fi
-  opg_write_state 11_VALIDATION_COMPLETE VALIDATION || return 1
-  opg_atomic_write "${RUN_DIR}/summary.txt" <<EOF
+  if [[ ${OPG_PRESERVE_RECOVERY_REASON:-false} != true ]]; then
+    opg_write_state 11_VALIDATION_COMPLETE VALIDATION || return 1
+  fi
+  if ! opg_atomic_write "${RUN_DIR}/summary.txt" <<EOF
 Run ${RUN_ID} technisch voltooid
 Host: ${HOST_NAME}
 Oracle Home: ${TARGET_ORACLE_HOME}
@@ -3238,6 +3315,9 @@ Databases: $(opg_manifest_sids | paste -sd, -)
 Lokale stage-cleanup volgt pas na succesvolle completion-publicatie.
 OS-update en reboot zijn niet uitgevoerd.
 EOF
+  then
+    [[ ${OPG_PRESERVE_RECOVERY_REASON:-false} != true ]] || return 1
+  fi
   opg_write_state 12_COMPLETE COMPLETE || return 1
 }
 
@@ -3408,8 +3488,13 @@ perform_apply() {
 }
 
 perform_resume() {
-  local rc inventory OPG_READ_ONLY_PHASE=true
+  local rc inventory locked_home OPG_READ_ONLY_PHASE=true OPG_PRESERVE_RECOVERY_REASON=false
   load_run_context || { opg_result_line "$EXIT_BLOCKED" BLOCKED RESUME; return "$EXIT_BLOCKED"; }
+  case "$CURRENT_STATE:$CURRENT_PHASE" in
+    MANUAL_INTERVENTION_REQUIRED:OEM_REFRESH|MANUAL_INTERVENTION_REQUIRED:RESUME)
+      OPG_PRESERVE_RECOVERY_REASON=true
+      locked_home=$TARGET_ORACLE_HOME ;;
+  esac
   if [[ "$CURRENT_STATE:$CURRENT_PHASE" == 12_COMPLETE:COMPLETE && "$LOCAL_MEDIA_MODE" == required ]] &&
      validate_media_helper_trust && "$MEDIA_STAGE_HELPER" verify-purged-run "$RUN_ID" >/dev/null 2>>"${RUN_DIR}/media_stage_verify.err"; then
     opg_result_line "$EXIT_OK" COMPLETE RESUME
@@ -3422,11 +3507,17 @@ perform_resume() {
     opg_result_line "$EXIT_BLOCKED" BLOCKED LOCK_SETUP; return "$EXIT_BLOCKED"
   fi
   trap 'opg_release_lock' EXIT
+  if [[ "$OPG_PRESERVE_RECOVERY_REASON" == true ]] &&
+     { ! load_run_context || [[ "$TARGET_ORACLE_HOME" != "$locked_home" ]] || ! verify_oem_refresh_history; }; then
+    opg_log ERROR 'OEM_REFRESH_RESUME_BLOCKED|check=state_history'
+    opg_result_line "$EXIT_MANUAL" MANUAL_INTERVENTION_REQUIRED RESUME
+    return "$EXIT_MANUAL"
+  fi
   if [[ "$CURRENT_STATE" != 12_COMPLETE ]] && ! recheck_host_platform; then
     opg_result_line "$EXIT_BLOCKED" BLOCKED RESUME
     return "$EXIT_BLOCKED"
   fi
-  if [[ "$DRY_RUN" != true ]] && ! opg_prepare_database_baseline_snapshot "${RUN_DIR}/patch_manifest.json"; then
+  if [[ "$DRY_RUN" != true || "$OPG_PRESERVE_RECOVERY_REASON" == true ]] && ! opg_prepare_database_baseline_snapshot "${RUN_DIR}/patch_manifest.json"; then
     opg_log ERROR "DATABASE_BASELINE_BINDING_FAILED|route=RESUME|run_id=${RUN_ID}|manual_intervention_required=true"
     opg_mark_failure MANUAL_INTERVENTION_REQUIRED RESUME "De databasebaseline is niet volledig en cryptografisch aan het goedgekeurde manifest gebonden; automatisch hervatten is verboden." 1
     opg_result_line "$EXIT_MANUAL" MANUAL_INTERVENTION_REQUIRED RESUME
@@ -3445,7 +3536,7 @@ perform_resume() {
     fi
     opg_result_line "$EXIT_MANUAL" MANUAL_INTERVENTION_REQUIRED RESUME; return "$EXIT_MANUAL"
   fi
-  if [[ "$DRY_RUN" == true ]]; then
+  if [[ "$DRY_RUN" == true && "$OPG_PRESERVE_RECOVERY_REASON" != true ]]; then
     opg_log INFO "RESUME_DRY_RUN_BOUNDARY|Geen muterende Oracle-, listener- of patchopdracht uitgevoerd."
     opg_release_lock; trap - EXIT
     opg_result_line "$EXIT_OK" READY RESUME_DRY_RUN
@@ -3472,6 +3563,24 @@ perform_resume() {
       opg_result_line "$EXIT_BLOCKED" BLOCKED RESUME_APPROVAL
       return "$EXIT_BLOCKED"
     fi
+  fi
+  if [[ "$OPG_PRESERVE_RECOVERY_REASON" == true ]]; then
+    if ! verify_oem_refresh_patch_status; then
+      opg_result_line "$EXIT_MANUAL" MANUAL_INTERVENTION_REQUIRED OEM_REFRESH
+      return "$EXIT_MANUAL"
+    fi
+    if [[ "$DRY_RUN" == true ]]; then
+      opg_release_lock; trap - EXIT
+      opg_result_line "$EXIT_OK" READY RESUME_DRY_RUN
+      return 0
+    fi
+    if ! validate_all; then
+      opg_result_line "$EXIT_MANUAL" MANUAL_INTERVENTION_REQUIRED "${OPG_STATE_WRITE_FAILURE_PHASE:-OEM_REFRESH}"
+      return "$EXIT_MANUAL"
+    fi
+    opg_release_lock; trap - EXIT
+    opg_result_line "$EXIT_OK" COMPLETE RESUME
+    return 0
   fi
   # Wordt indirect gelezen door opg_run_capture uit de ingeladen core-library.
   # shellcheck disable=SC2034

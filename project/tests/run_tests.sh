@@ -1354,5 +1354,112 @@ for case_name in approval window inventory media lock history binary; do
   record "retry weigert $case_name" "$expected" "$rc" "$CASE_DIR/active.out"
 done
 
+setup_case oemrefresh_resume
+assess OEM-REFRESH >/dev/null; plan OEM-REFRESH >/dev/null
+token=$(TEST_SIGN_APPROVAL=1 approval OEM-REFRESH)
+printf '\nTEST_REQUIRE_SIGNATURES=true\nMOCK_RC_oem_refresh=1\nMOCK_RESUME_INVENTORY=BOTH\n' >>"$FIXTURE_ENV"
+refresh_run="$RUN_ROOT/OEM-REFRESH"
+refresh_out="$CASE_DIR/resume-refresh.out"
+guard apply --non-interactive --run-id OEM-REFRESH --approved-manifest "$refresh_run/patch_manifest.json" --approval-token "$token" >"$refresh_out" 2>&1
+rc=$?; grep -Fq '|10_UTLRP_COMPLETE|MANUAL_INTERVENTION_REQUIRED|OEM_REFRESH||1|' "$refresh_run/state_history.log" || rc=99
+record 'OEM-uploadfout na toegepaste patches levert OEM_REFRESH-herstelcontext' 50 "$rc" "$refresh_out"
+
+refresh_resume() {
+  guard resume --non-interactive --run-id OEM-REFRESH --approved-manifest "$refresh_run/patch_manifest.json" --approval-token "$token" "$@" >"$refresh_out" 2>&1
+}
+refresh_evidence() {
+  sha256sum -- "$refresh_run/"{execution_state.json,state_history.log,last_error.txt,oem_refresh.log}
+}
+before=$(refresh_evidence)
+refresh_resume --dry-run; rc=$?
+[[ $(refresh_evidence) == "$before" && ! -e "$refresh_run/resume_oem_refresh.log" ]] || rc=99
+record 'OEM_REFRESH dry-run verifieert patchstatus zonder upload of statewijziging' 0 "$rc" "$refresh_out"
+
+# Model only the obsolete RESUME state transition in the isolated fixture.
+(
+  source "$ROOT/lib/opg_core.sh"
+  RUN_DIR=$refresh_run RUN_ID=OEM-REFRESH EXEC_USER=$(id -un)
+  HOST_NAME=$(hostname -f 2>/dev/null || hostname) TARGET_ORACLE_HOME=$HOME_DIR
+  opg_load_state && opg_mark_failure MANUAL_INTERVENTION_REQUIRED RESUME \
+    'Niet-ondersteunde resume-state MANUAL_INTERVENTION_REQUIRED/OEM_REFRESH; er is niet aangetoond dat statische context wijzigde.' 1
+)
+refresh_log_start=$(wc -l <"$refresh_run/commands.log")
+before=$(refresh_evidence)
+for fault in approval binary sqlpatch history validation upload; do
+  expected=50
+  case "$fault" in
+    approval)
+      expected=20; cp -- "$refresh_run/approval.sig" "$CASE_DIR/approval.saved"
+      printf 'invalid\n' >"$refresh_run/approval.sig" ;;
+    binary) printf '\nMOCK_RESUME_INVENTORY=DB_ONLY\n' >>"$FIXTURE_ENV" ;;
+    sqlpatch)
+      cp -- "$refresh_run/validation_sqlpatch_DB1.log" "$CASE_DIR/sqlpatch.saved"
+      printf 'onvolledig SQL-patchbewijs\n' >"$refresh_run/validation_sqlpatch_DB1.log" ;;
+    history)
+      cp -- "$refresh_run/state_history.log" "$CASE_DIR/history.saved"
+      sed 's/|OEM_REFRESH||1|/|VALIDATION||1|/' "$CASE_DIR/history.saved" >"$refresh_run/state_history.log" ;;
+    validation) printf '\nMOCK_VALIDATION_INVALID_COUNT=1\n' >>"$FIXTURE_ENV" ;;
+    upload) printf '\nMOCK_RC_resume_oem_refresh=1\n' >>"$FIXTURE_ENV" ;;
+  esac
+  attempt_evidence=$(refresh_evidence)
+  refresh_resume; rc=$?
+  [[ $(refresh_evidence) == "$attempt_evidence" ]] || rc=98
+  case "$fault" in
+    approval) grep -Fq 'approval signature' "$refresh_out" || rc=97; cp -- "$CASE_DIR/approval.saved" "$refresh_run/approval.sig" ;;
+    binary) grep -Fq 'OEM_REFRESH_RESUME_BLOCKED|check=binary_inventory' "$refresh_run/commands.log" || rc=97; sed -i '$d' "$FIXTURE_ENV" ;;
+    sqlpatch) grep -Fq 'OEM_REFRESH_RESUME_BLOCKED|check=sqlpatch' "$refresh_run/commands.log" || rc=97; cp -- "$CASE_DIR/sqlpatch.saved" "$refresh_run/validation_sqlpatch_DB1.log" ;;
+    history) grep -Fq 'OEM_REFRESH_RESUME_BLOCKED|check=state_history' "$refresh_run/commands.log" || rc=97; cp -- "$CASE_DIR/history.saved" "$refresh_run/state_history.log" ;;
+    validation) grep -Fq 'Eindvalidatie is niet voor iedere database geslaagd.' "$refresh_run/commands.log" || rc=97; sed -i '$d' "$FIXTURE_ENV" ;;
+    upload) grep -Fq 'COMMAND_END|label=resume_oem_refresh|' "$refresh_run/commands.log" || rc=97; sed -i '$d' "$FIXTURE_ENV" ;;
+  esac
+  [[ $(refresh_evidence) == "$before" ]] || rc=96
+  record "OEM-refresh-RESUME blokkeert bij $fault en bewaart de herstelreden" "$expected" "$rc" "$refresh_out"
+done
+
+original_upload_hash=$(sha256sum "$refresh_run/oem_refresh.log")
+refresh_resume; rc=$?
+[[ $(sha256sum "$refresh_run/oem_refresh.log") == "$original_upload_hash" ]] &&
+  grep -Fq '|MANUAL_INTERVENTION_REQUIRED|12_COMPLETE|COMPLETE|' "$refresh_run/state_history.log" || rc=98
+tail -n "+$((refresh_log_start + 1))" "$refresh_run/commands.log" >"$CASE_DIR/resume-commands.log"
+if grep -Eq 'COMMAND_START\|label=(apply_(db_ru|ojvm)|datapatch_|utlrp_|startup_|shutdown_|listener_(start|stop))' "$CASE_DIR/resume-commands.log"; then rc=99; fi
+[[ $(grep -Fc 'COMMAND_START|label=resume_oem_refresh|' "$CASE_DIR/resume-commands.log") == 2 ]] || rc=97
+record 'OEM-refresh-RESUME vanuit oude RESUME-state voltooit uitsluitend validatie en upload' 0 "$rc" "$refresh_out"
+
+(
+  set -e
+  source "$ROOT/lib/opg_core.sh"
+  # shellcheck source=/dev/null
+  source <(sed -n -e '/^inventory_contains_patch() {$/,/^}$/p' \
+    -e '/^validate_sqlpatch_readiness_output() {$/,/^}$/p' \
+    -e '/^verify_database_state_unchanged() {$/,/^}$/p' \
+    -e '/^verify_oem_refresh_patch_status() {$/,/^}$/p' "$ROOT/patchGD_guard.sh")
+  OPG_TEST_MODE=0 RUN_DIR="$CASE_DIR/fresh-inventory" TARGET_ORACLE_HOME=$HOME_DIR DB_PATCH=39472050 OJVM_PATCH=39222882
+  mkdir "$RUN_DIR"
+  printf '"DB1","%s","Y","true","PRIMARY"\n' "$HOME_DIR" >"$RUN_DIR/database_state_before.csv"
+  printf 'No target patches installed.\n' >"$RUN_DIR/preapply_inventory.txt"
+  opg_manifest_sids() { echo DB1; }
+  opg_read_original_state() {
+    case "$2" in running) echo true ;; open_mode) echo 'READ WRITE' ;; cdb) echo NO ;; esac
+  }
+  pgrep() { echo 12345; }
+  readlink() { printf '%s/bin/oracle\n' "$TARGET_ORACLE_HOME"; }
+  opg_run_capture() { printf 'Patch %s : applied\n' "$DB_PATCH" "$OJVM_PATCH" >"$2"; }
+  opg_sqlplus() {
+    printf 'DB|DB1|PRIMARY|READ WRITE|NO\nPDB|\nSERVICES|\nCOMPONENT_INVALID|0\nASM_FILES|0\n' >"$4"
+    printf 'SQLPATCH|%s|%s|SUCCESS|20261204091500123456\n' "$DB_PATCH" "${fixture_action:-APPLY}" >>"$4"
+    printf 'SQLPATCH|%s|APPLY|SUCCESS|20261204091500123456\n' "$OJVM_PATCH" >>"$4"
+  }
+  opg_completion_marker_valid() { :; }
+  validate_datapatch_sqlpatch_output() { :; }
+  compare_registry_with_baseline() { :; }
+  verify_no_unexpected_home_processes() { :; }
+  verify_database_state_unchanged && exit 91
+  verify_oem_refresh_patch_status
+  grep -Fq 'READY|patch_id=39472050|action=APPLY|status=SUCCESS' "$RUN_DIR/sqlpatch_readiness_resume_oem_DB1.psv"
+  fixture_action=ROLLBACK
+  if verify_oem_refresh_patch_status; then exit 92; fi
+)
+record 'OEM-refresh-RESUME vergelijkt actuele SQL-patchstatus met de verse binary inventory' 0 "$?"
+
 printf '\nResultaat: %s geslaagd, %s mislukt\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
