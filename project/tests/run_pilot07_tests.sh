@@ -337,8 +337,18 @@ i=zipfile.ZipInfo('39472050/link');i.create_system=3;i.external_attr=(stat.S_IFL
 with zipfile.ZipFile(sys.argv[1],'w') as z:z.writestr(i,'/etc/passwd')
 PY
 sign_manifest; stage; record 'symlink-entry in ZIP wordt geblokkeerd' 20 $?
-setup_case space; export OPG_MEDIA_TEST_FREE_BYTES=0; stage; record 'onvoldoende stagingruimte wordt geblokkeerd' 20 $?
-setup_case inodes; export OPG_MEDIA_TEST_FREE_INODES=0; stage; record 'onvoldoende staginginodes wordt geblokkeerd' 20 $?
+for layout in legacy managed; do
+  setup_case "space_$layout" "$layout"
+  export OPG_MEDIA_TEST_FREE_BYTES=0
+  stage; rc=$?
+  grep -Fq "path=$(local_root)/incoming; available_bytes=0; required_bytes=" "$CASE/stage.err" || rc=99
+  record "$layout: onvoldoende ruimte op het stagefilesystem meldt pad en bytes" 20 "$rc"
+  setup_case "inodes_$layout" "$layout"
+  export OPG_MEDIA_TEST_FREE_INODES=0
+  stage; rc=$?
+  grep -Fq "path=$(local_root)/incoming; available_inodes=0; required_inodes=" "$CASE/stage.err" || rc=99
+  record "$layout: onvoldoende inodes op het stagefilesystem meldt pad en inodes" 20 "$rc"
+done
 setup_case interrupted; mkdir -p "$(local_root)/incoming/JUL2026.abandoned"; printf partial >"$(local_root)/incoming/JUL2026.abandoned/file"; stage; record 'onvolledige incoming wordt nooit als ready hergebruikt' 0 $?
 setup_case corrupt; printf 'not a zip' >"$CASE/central/JUL2026/p39472050_190000_Linux-x86-64.zip"; sign_manifest; stage; record 'corrupte ZIP wordt vóór publicatie geblokkeerd' 20 $?
 setup_case concurrent; stage >"$CASE/one.out" 2>"$CASE/one.err" & p1=$!; stage >"$CASE/two.out" 2>"$CASE/two.err" & p2=$!; wait "$p1"; r1=$?; wait "$p2"; r2=$?; verify; rv=$?; [[ $r1 -eq 0 && $r2 -eq 0 && $rv -eq 0 ]]; record 'concurrent identiek stagen convergeert veilig' 0 $?

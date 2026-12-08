@@ -681,12 +681,15 @@ def stage_active_cycle_locked():
 
 def stage_active_cycle():
     central, local, public_key, gid, cycle, cycle_dir, conf, manifest_bytes, signature_bytes, identity, artifacts = load_inputs()
+    incoming_root = local / "incoming"
     ready_cycle = local / "ready" / cycle
     final = ready_cycle / identity
     validate_local_parents(local)
-    (local / "incoming").mkdir(mode=0o750, exist_ok=True)
+    incoming_root.mkdir(mode=0o750, exist_ok=True)
     ready_cycle.mkdir(parents=True, exist_ok=True, mode=0o750)
-    for controlled in (local, local / "incoming", local / "ready", ready_cycle): secure_directory(controlled, gid)
+    for controlled in (local, incoming_root, local / "ready", ready_cycle): secure_directory(controlled, gid)
+    if incoming_root.stat().st_dev != ready_cycle.stat().st_dev:
+        die(EXIT_BLOCKED, f"stage-incoming en ready moeten op hetzelfde filesystem staan: {incoming_root}; {ready_cycle}")
     if final.exists():
         verify_identity(cycle, local, identity, gid)
         pointer_tmp = ready_cycle / f".active_stage.{os.getpid()}"
@@ -709,17 +712,19 @@ def stage_active_cycle():
         except (OSError, zipfile.BadZipFile):
             die(EXIT_BLOCKED, f"corrupte/onleesbare transport-ZIP voor {name}")
     required_bytes = required_bytes + required_bytes // 10 + 64 * 1024 * 1024
-    available_bytes = shutil.disk_usage(local).free
-    available_inodes = os.statvfs(local).f_favail
+    available_bytes = shutil.disk_usage(incoming_root).free
+    available_inodes = os.statvfs(incoming_root).f_favail
     if os.environ.get("OPG_MEDIA_TEST_MODE") == "1" and "OPG_MEDIA_TEST_FREE_BYTES" in os.environ:
         available_bytes = int(os.environ["OPG_MEDIA_TEST_FREE_BYTES"])
     if os.environ.get("OPG_MEDIA_TEST_MODE") == "1" and "OPG_MEDIA_TEST_FREE_INODES" in os.environ:
         available_inodes = int(os.environ["OPG_MEDIA_TEST_FREE_INODES"])
     if available_bytes < required_bytes:
-        die(EXIT_BLOCKED, "onvoldoende lokale vrije ruimte voor copy en extractie")
+        die(EXIT_BLOCKED, f"onvoldoende lokale vrije ruimte voor copy en extractie: "
+                          f"path={incoming_root}; available_bytes={available_bytes}; required_bytes={required_bytes}")
     if available_inodes < required_inodes:
-        die(EXIT_BLOCKED, "onvoldoende lokale vrije inodes voor extractie")
-    incoming = Path(tempfile.mkdtemp(prefix=f"{cycle}.{identity}.", dir=local / "incoming"))
+        die(EXIT_BLOCKED, f"onvoldoende lokale vrije inodes voor extractie: "
+                          f"path={incoming_root}; available_inodes={available_inodes}; required_inodes={required_inodes}")
+    incoming = Path(tempfile.mkdtemp(prefix=f"{cycle}.{identity}.", dir=incoming_root))
     started = time.monotonic()
     try:
         (incoming / "media" / cycle).mkdir(parents=True)

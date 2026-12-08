@@ -157,6 +157,32 @@ extractie en marge. Gebruik een lokaal filesystem met POSIX-permissies,
 vaste stagepad is mogelijk. Houd `incoming`, `ready` en `purging` op hetzelfde
 filesystem en controleer SELinux Enforcing tijdens de hostacceptatie.
 
+### Migratie van legacy naar beheerde stage
+
+1. Plan de overstap zonder actieve stage-, patch- of cleanupjobs. Rond runs af
+   die aan de bestaande media-identiteit en het legacy-pad zijn gebonden voordat
+   je het pad wijzigt. Bewaar bestaande media en run-evidence volgens hun eigen
+   lifecycle.
+2. Zet in de goedgekeurde hostconfiguratie `LOCAL_MEDIA_MODE=required` en
+   `LOCAL_STAGE_ROOT=/var/lib/oracle-patch-guard/stage`. Controleer het filesystem
+   van de gekozen stage met `df -Pm` en `df -Pi`. Gebruik, zolang de stage nog
+   ontbreekt, de dichtstbijzijnde bestaande directory op het beoogde filesystem.
+   BOOTSTRAP wijzigt bestaande bovenliggende Oracle-directoryrechten niet.
+3. Draai BOOTSTRAP vanuit dezelfde goedgekeurde release als de beoogde
+   operationele wrapper. De bijpassende geïnstalleerde media-engine moet het
+   beheerde stagepad ondersteunen. Een oudere engine die alleen het legacy-pad
+   vertrouwt, kan de migratie niet afmaken. Een veilig legacy-pad blijft met
+   de bestaande `READY`-interface ondersteund.
+4. Voer STAGE_MEDIA opnieuw uit via de actieve, bijpassende OEM-release voor
+   de betreffende cyclus. De engine controleert vrije bytes en inodes op de
+   directory voor copy en extractie. Het benodigde volume omvat de archieven,
+   uitgepakte media en bestaande marge. `incoming` en `ready` moeten op
+   hetzelfde filesystem staan voor publicatie via rename.
+5. Controleer `verify-active-stage` voor die cyclus en voer PRECHECK of een
+   nieuwe formele ASSESS uit. Bij een MEDIA-blokkade staan reden en actie in
+   OEM-output, `findings.psv`, `commands.log` en `media_readiness.log` van die
+   run. `media_stage_verify.err` bevat stderr als de helper werd aangeroepen.
+
 Het stagepad maakt deel uit van het ondertekende runmanifest. Behoud de
 stageconfiguratie voor bestaande runs. Voor een installatie op het nieuwe
 pad gebruik je een nieuwe run en staging vanuit de ondertekende bronmedia.

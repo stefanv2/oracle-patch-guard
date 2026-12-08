@@ -96,17 +96,20 @@ validate_prepare_sources() {
 }
 
 validate_stage_ancestors() {
-    local directory=${ACTIVE_ROOT:-/} relative component identity mode
+    local directory=${ACTIVE_ROOT:-/} relative component identity mode violation
     local -a components
     relative=${1#"$directory"}
     IFS=/ read -r -a components <<<"${relative#/}"
     for component in '' "${components[@]}"; do
         if [[ -n "$component" ]]; then directory="${directory%/}/$component"; fi
-        [[ -d "$directory" && ! -L "$directory" ]] || fail "stage-parent ontbreekt of is een symlink: $directory"
-        identity=$(stat -c '%u:%a' -- "$directory") || fail "stage-parentmetadata onleesbaar: $directory"
+        identity=$(stat -c '%u:%a' -- "$directory" 2>/dev/null) || identity=unknown:unknown
         mode=${identity#*:}
-        [[ "$identity" =~ ^0:[0-7]{3,4}$ ]] && (( (8#$mode & 0022) == 0 )) ||
-            fail "onveilige stage-parent owner/mode: $directory"
+        if [[ ! -d "$directory" || -L "$directory" ]]; then violation=directory_required_no_symlink
+        elif [[ ! "$identity" =~ ^0:[0-7]{3,4}$ ]]; then violation=root_owner_and_readable_metadata_required
+        elif (( (8#$mode & 0022) != 0 )); then violation=group_or_world_write
+        else continue
+        fi
+        fail "UNSAFE_STAGE_ANCESTOR onveilige stage-parent owner/mode: $directory actual_uid=${identity%%:*} expected_uid=0 mode=$mode rule=$violation. DBA Action: Configure a trusted local stage path. Preserve existing Oracle directory permissions."
     done
 }
 
@@ -319,7 +322,7 @@ validate_os_lock_symlink() {
 }
 
 validate_existing_directory() {
-    local target=$1 expected=$2 parent
+    local target=$1 expected=$2 parent identity metadata
     parent=$target
     while [[ "$parent" != / ]]; do
         if [[ -L "$parent" ]]; then
@@ -331,11 +334,23 @@ validate_existing_directory() {
         parent=${parent%/*}; parent=${parent:-/}
     done
     if [[ -e "$target" ]]; then
-        [[ $(stat -c '%U:%G:%a' "$target") == "$expected" ]] \
-            || fail "onjuiste owner/mode voor directory: $target"
+        identity=$(stat -c '%U:%G:%a' -- "$target") || identity=unknown
+        if [[ "$identity" != "$expected" ]]; then
+            case "$target" in
+                "$STAGE_ANCHOR"|"$STAGE_ROOT")
+                    metadata=$(stat -c '%u:%a' -- "$target" 2>/dev/null) || metadata=unknown:unknown
+                    fail "UNSAFE_STAGE_ANCESTOR onjuiste owner/mode voor directory: $target actual_uid=${metadata%%:*} mode=${metadata#*:} actual=$identity expected=$expected. DBA Action: Configure a trusted local stage path. Preserve existing Oracle directory permissions." ;;
+                *) fail "onjuiste owner/mode voor directory: $target" ;;
+            esac
+        fi
     fi
 }
 validate_stage_ancestors "${STAGE_ANCHOR%/*}"
+for stage_directory in "$STAGE_ANCHOR" "$STAGE_ROOT"; do
+    if [[ -e "$stage_directory" || -L "$stage_directory" ]]; then
+        validate_stage_ancestors "$stage_directory"
+    fi
+done
 for spec in "$LOG_ROOT|${RUN_USER}:${STAGE_GROUP}:750" \
             "$LOCK_ROOT|root:${STAGE_GROUP}:2770" \
             "${DST_CONTEXT%/*}|root:${PRIVILEGED_GROUP}:755" \
@@ -641,8 +656,9 @@ fi
 for evidence_dir in "$CONTEXT_ROOT" "$CONTEXT_ROOT/stage-cleanup"; do
     if [[ -e "$evidence_dir" || -L "$evidence_dir" ]]; then
         [[ -d "$evidence_dir" && ! -L "$evidence_dir" ]] || fail "cleanup-evidencedirectory is onveilig: $evidence_dir"
+    else
+        install -d -o root -g "$STAGE_GROUP" -m 0750 "$evidence_dir"
     fi
-    install -d -o root -g "$STAGE_GROUP" -m 0750 "$evidence_dir"
 done
 log "STAGE_LOCK_OK|$MEDIA_LOCK|owner=root|group=${STAGE_GROUP}|mode=640"
 log "STAGE_CLEANUP_EVIDENCE_OK|$CONTEXT_ROOT/stage-cleanup|owner=root|group=${STAGE_GROUP}|mode=750"

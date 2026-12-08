@@ -533,39 +533,68 @@ opg_release_lock() {
   return 0
 }
 
+# The caller publishes this diagnosis with its own operation's exit code.
+# shellcheck disable=SC2034
+opg_media_failure() {
+  MEDIA_FAILURE_REASON=$1
+  MEDIA_FAILURE_PATH=$2
+  MEDIA_FAILURE_DETAIL=$3
+  MEDIA_FAILURE_ACTION=$4
+  return "${5:-$EXIT_BLOCKED}"
+}
+
 opg_acquire_media_lock() {
-  local lock_dir lock_file owner group mode directory=/ component identity
+  local lock_dir lock_file mode directory=/ component identity rc links violation
+  local stage_action='Configure a trusted local stage path. Preserve existing Oracle directory permissions.'
+  local lock_action='Check the configured stage and run BOOTSTRAP with the matching release.'
   local -a components
   [[ ${LOCAL_MEDIA_MODE:-disabled} == required ]] || return 0
   [[ -n ${MEDIA_LOCK_FD:-} ]] && return 0
   if [[ ${OPG_TEST_MODE:-0} == 1 ]]; then
     return 0
   fi
-  command -v flock >/dev/null 2>&1 || return "$EXIT_BLOCKED"
+  command -v flock >/dev/null 2>&1 || { opg_media_failure MEDIA_LOCK_FAILED "$LOCAL_STAGE_ROOT" 'flock ontbreekt' 'Install or restore the host flock tool.'; return $?; }
   IFS=/ read -r -a components <<<"${LOCAL_STAGE_ROOT#/}"
   for component in '' "${components[@]}"; do
     if [[ -n "$component" ]]; then directory="${directory%/}/$component"; fi
-    [[ -d "$directory" && ! -L "$directory" ]] || return "$EXIT_BLOCKED"
-    identity=$(stat -c '%u:%a' -- "$directory" 2>/dev/null) || return "$EXIT_BLOCKED"
+    identity=$(stat -c '%u:%a' -- "$directory" 2>/dev/null) || identity=unknown:unknown
     mode=${identity#*:}
-    [[ "$identity" =~ ^0:[0-7]{3,4}$ ]] && (( (8#$mode & 0022) == 0 )) || return "$EXIT_BLOCKED"
+    if [[ ! -d "$directory" || -L "$directory" ]]; then violation=directory_required_no_symlink
+    elif [[ ! "$identity" =~ ^0:[0-7]{3,4}$ ]]; then violation=root_owner_and_readable_metadata_required
+    elif (( (8#$mode & 0022) != 0 )); then violation=group_or_world_write
+    else continue
+    fi
+    opg_media_failure UNSAFE_STAGE_ANCESTOR "$directory" \
+      "actual_uid=${identity%%:*} expected_uid=0 mode=$mode rule=$violation" "$stage_action"
+    return $?
   done
   lock_dir="${LOCAL_STAGE_ROOT}/.locks"
   lock_file="${lock_dir}/media-stage.lock"
-  [[ -d "$lock_dir" && ! -L "$lock_dir" && -f "$lock_file" && ! -L "$lock_file" ]] || return "$EXIT_BLOCKED"
-  owner=$(stat -c '%U' "$lock_dir" 2>/dev/null) || return "$EXIT_BLOCKED"
-  group=$(stat -c '%G' "$lock_dir" 2>/dev/null) || return "$EXIT_BLOCKED"
-  mode=$(stat -c '%a' "$lock_dir" 2>/dev/null) || return "$EXIT_BLOCKED"
-  [[ "$owner:$group:$mode" == root:oinstall:750 ]] || return "$EXIT_BLOCKED"
-  owner=$(stat -c '%U' "$lock_file" 2>/dev/null) || return "$EXIT_BLOCKED"
-  group=$(stat -c '%G' "$lock_file" 2>/dev/null) || return "$EXIT_BLOCKED"
-  mode=$(stat -c '%a' "$lock_file" 2>/dev/null) || return "$EXIT_BLOCKED"
-  [[ "$owner:$group:$mode" == root:oinstall:640 && $(stat -c '%h' "$lock_file" 2>/dev/null) == 1 ]] || return "$EXIT_BLOCKED"
-  exec {MEDIA_LOCK_FD}<"$lock_file" || return "$EXIT_BLOCKED"
-  if ! flock -sn "$MEDIA_LOCK_FD"; then
-    exec {MEDIA_LOCK_FD}>&-
-    MEDIA_LOCK_FD=
-    return "$EXIT_ALREADY_RUNNING"
+  if [[ ! -e "$lock_dir" && ! -L "$lock_dir" && -x "$LOCAL_STAGE_ROOT" ]]; then
+    opg_media_failure MEDIA_LOCK_DIRECTORY_MISSING "$lock_dir" 'lockdirectory ontbreekt' "$lock_action"; return $?
+  fi
+  identity=$(stat -c '%U:%G:%a' -- "$lock_dir" 2>/dev/null) || identity=unknown
+  if [[ ! -d "$lock_dir" || -L "$lock_dir" || "$identity" != root:oinstall:750 ]]; then
+    opg_media_failure MEDIA_LOCK_DIRECTORY_UNSAFE "$lock_dir" "actual=$identity expected=root:oinstall:750 directory_no_symlink" "$lock_action"; return $?
+  fi
+  if [[ ! -e "$lock_file" && ! -L "$lock_file" && -x "$lock_dir" ]]; then
+    opg_media_failure MEDIA_LOCK_FILE_MISSING "$lock_file" 'lockbestand ontbreekt' "$lock_action"; return $?
+  fi
+  identity=$(stat -c '%U:%G:%a' -- "$lock_file" 2>/dev/null) || identity=unknown
+  links=$(stat -c '%h' -- "$lock_file" 2>/dev/null) || links=unknown
+  if [[ ! -f "$lock_file" || -L "$lock_file" || "$identity" != root:oinstall:640 || "$links" != 1 ]]; then
+    opg_media_failure MEDIA_LOCK_FILE_UNSAFE "$lock_file" "actual=$identity links=$links expected=root:oinstall:640 regular_single_link" "$lock_action"; return $?
+  fi
+  if ! exec {MEDIA_LOCK_FD}<"$lock_file"; then
+    opg_media_failure MEDIA_LOCK_FAILED "$lock_file" 'lockbestand kan niet worden geopend' "$lock_action"; return $?
+  fi
+  if flock -sn "$MEDIA_LOCK_FD"; then return 0; else rc=$?; fi
+  exec {MEDIA_LOCK_FD}>&-
+  MEDIA_LOCK_FD=
+  if (( rc == 1 )); then
+    opg_media_failure MEDIA_LOCK_BUSY "$lock_file" "flock_exit_code=$rc" 'Wait for the current stage or cleanup job. Preserve the lock file.' "$EXIT_ALREADY_RUNNING"
+  else
+    opg_media_failure MEDIA_LOCK_FAILED "$lock_file" "flock_exit_code=$rc" "$lock_action" "$EXIT_ALREADY_RUNNING"
   fi
 }
 

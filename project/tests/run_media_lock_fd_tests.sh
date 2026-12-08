@@ -112,6 +112,7 @@ check_media_lock_path() (
     local path=${@: -1}
     case "$2" in
       %u:%a) if [[ "$path" == / || "$path" == /tmp ]]; then printf '0:755\n'; else printf '0:%s\n' "$(command stat -c '%a' -- "$path")"; fi ;;
+      %U:%G:%a) printf 'root:oinstall:%s\n' "$(command stat -c '%a' -- "$path")" ;;
       %U) printf 'root\n' ;;
       %G) printf 'oinstall\n' ;;
       *) command stat "$@" ;;

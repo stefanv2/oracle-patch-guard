@@ -226,18 +226,62 @@ if ! load_patch_parameters; then
 fi
 
 initialize_local_media() {
-  local output status cycle identity patch_root opatch_root artifact_hash key_hash format db_hash ojvm_hash zip_hash extra
+  local output status cycle identity patch_root opatch_root artifact_hash key_hash format db_hash ojvm_hash zip_hash extra rc path parent helper_log
+  local restage='Run STAGE_MEDIA from the active release for the requested cycle, then rerun the check.'
+  MEDIA_FAILURE_REASON='' MEDIA_FAILURE_PATH='' MEDIA_FAILURE_DETAIL='' MEDIA_FAILURE_ACTION=''
   [[ "$LOCAL_MEDIA_MODE" == required ]] || return 0
   opg_acquire_media_lock || return $?
-  [[ ${MONTH:-} =~ ^[A-Z][A-Z0-9_-]{2,31}$ ]] || return 1
-  validate_media_helper_trust || return 1
-  output=$("$MEDIA_STAGE_HELPER" verify-active-stage "$MONTH" 2>>"${RUN_DIR:-/tmp}/media_stage_verify.err") || return 1
+  if [[ ! ${MONTH:-} =~ ^[A-Z][A-Z0-9_-]{2,31}$ ]]; then
+    opg_media_failure MEDIA_CYCLE_INVALID "$LOCAL_STAGE_ROOT" 'ongeldige patchcyclus' 'Check the requested patch cycle.' 1; return $?
+  fi
+  if [[ ! -e "$MEDIA_STAGE_HELPER" && ! -L "$MEDIA_STAGE_HELPER" && -x "${MEDIA_STAGE_HELPER%/*}" ]]; then
+    opg_media_failure MEDIA_HELPER_MISSING "$MEDIA_STAGE_HELPER" 'mediahelper ontbreekt' 'Run BOOTSTRAP with the matching release.' 1; return $?
+  fi
+  if ! validate_media_helper_trust; then
+    opg_media_failure MEDIA_HELPER_UNTRUSTED "$MEDIA_STAGE_HELPER" 'helper of padketen faalt de trustcontrole' 'Verify the installed helper and its parent directories against the release. Run BOOTSTRAP.' 1; return $?
+  fi
+  helper_log="${RUN_DIR:-/tmp}/media_stage_verify.err"
+  if ! : >>"$helper_log"; then
+    opg_media_failure MEDIA_DIAGNOSTIC_UNAVAILABLE "$helper_log" 'kan diagnostiek voor de helper niet openen' \
+      'Check the run directory and available log space before retrying.' 1; return $?
+  fi
+  if output=$("$MEDIA_STAGE_HELPER" verify-active-stage "$MONTH" 2>>"$helper_log"); then
+    :
+  else
+    rc=$?
+    # Older installed helpers do not have a dedicated missing-media reason.
+    # Confirm absence only below a traversable parent, without reading a pointer.
+    parent=$LOCAL_STAGE_ROOT
+    for path in "$parent/ready" "$parent/ready/$MONTH" "$parent/ready/$MONTH/active_stage"; do
+      [[ -d "$parent" && ! -L "$parent" && -x "$parent" ]] || break
+      if [[ ! -e "$path" && ! -L "$path" ]]; then
+        opg_media_failure MEDIA_STAGE_MISSING "$path" 'geen gepubliceerde media voor de gevraagde cyclus' "$restage" "$rc"; return $?
+      fi
+      parent=$path
+    done
+    opg_media_failure MEDIA_HELPER_FAILED "$MEDIA_STAGE_HELPER" 'verificatie mislukt; zie media_stage_verify.err' 'Check the media helper diagnostic and resolve the reported error before retrying.' "$rc"; return $?
+  fi
   IFS='|' read -r status cycle identity patch_root opatch_root artifact_hash key_hash format db_hash ojvm_hash zip_hash extra <<<"$output"
-  [[ -z "$extra" && "$status" == READY && "$cycle" == "$MONTH" ]] || return 1
-  [[ "$identity" =~ ^[0-9a-f]{64}$ && "$identity" == "$artifact_hash" && "$key_hash" =~ ^[0-9a-f]{64}$ ]] || return 1
-  [[ "$format" == OPG_TREE_HASH_V2 && "$db_hash" =~ ^[0-9a-f]{64}$ && "$ojvm_hash" =~ ^[0-9a-f]{64}$ && "$zip_hash" =~ ^[0-9a-f]{64}$ ]] || return 1
-  [[ "$patch_root" == "${LOCAL_STAGE_ROOT}/ready/${MONTH}/${identity}/media" && "$opatch_root" == "${LOCAL_STAGE_ROOT}/ready/${MONTH}/${identity}/opatch" ]] || return 1
-  [[ -d "$patch_root" && ! -L "$patch_root" && -d "$opatch_root" && ! -L "$opatch_root" ]] || return 1
+  if [[ "$output" == *[$'\r\n']* || "$output" == *'|' || -n "$extra" || "$status" != READY ||
+        "$format" != OPG_TREE_HASH_V2 || ! "$identity" =~ ^[0-9a-f]{64}$ || ! "$artifact_hash" =~ ^[0-9a-f]{64}$ ||
+        ! "$key_hash" =~ ^[0-9a-f]{64}$ || ! "$db_hash" =~ ^[0-9a-f]{64}$ || ! "$ojvm_hash" =~ ^[0-9a-f]{64}$ || ! "$zip_hash" =~ ^[0-9a-f]{64}$ ]]; then
+    opg_media_failure MEDIA_READY_INVALID "$MEDIA_STAGE_HELPER" 'verwacht één READY-record met OPG_TREE_HASH_V2 en geldige hashes' 'Verify helper compatibility and run STAGE_MEDIA with the intended release.' 1; return $?
+  fi
+  if [[ "$cycle" != "$MONTH" || "$identity" != "$artifact_hash" ]]; then
+    opg_media_failure MEDIA_IDENTITY_MISMATCH "$LOCAL_STAGE_ROOT" 'cyclus of stage-identiteit wijkt af' "$restage" 1; return $?
+  fi
+  parent="$LOCAL_STAGE_ROOT/ready/$MONTH/$identity"
+  if [[ "$patch_root" != "$parent/media" || "$opatch_root" != "$parent/opatch" ]]; then
+    opg_media_failure MEDIA_STAGE_PATH_MISMATCH "$parent" 'READY-paden wijken af van de verwachte media- en opatchdirectories' 'Check the stage root in the host configuration and the installed helper version.' 1; return $?
+  fi
+  for path in "$patch_root" "$opatch_root"; do
+    if [[ ! -e "$path" && ! -L "$path" && -x "$parent" ]]; then
+      opg_media_failure MEDIA_STAGE_MISSING "$path" 'vereiste lokale mediadirectory ontbreekt' "$restage" 1; return $?
+    fi
+    if [[ ! -d "$path" || -L "$path" ]]; then
+      opg_media_failure MEDIA_STAGE_PATH_MISMATCH "$path" 'verwacht een reguliere directory zonder symlink' "$restage" 1; return $?
+    fi
+  done
   PATCH_ROOT=$patch_root; OPATCH_ROOT=$opatch_root
   LOCAL_MEDIA_IDENTITY=$identity; LOCAL_ARTIFACT_MANIFEST_SHA256=$artifact_hash
   LOCAL_ARTIFACT_KEY_SHA256=$key_hash; LOCAL_TREE_HASH_FORMAT=$format
@@ -263,6 +307,17 @@ validate_media_helper_trust() {
     [[ "$parent" == / ]] && break
     parent=${parent%/*}; [[ -n "$parent" ]] || parent=/
   done
+}
+
+record_media_readiness_failure() {
+  local rc=$1 reason=$MEDIA_FAILURE_REASON path=$MEDIA_FAILURE_PATH detail=$MEDIA_FAILURE_DETAIL action=$MEDIA_FAILURE_ACTION
+  local evidence="${RUN_DIR}/media_readiness.log"
+  printf 'reason=%s\npath=%s\n%s\nsource_exit_code=%s\nDBA Action: %s\n' \
+    "$reason" "$path" "$detail" "$rc" "$action" >"$evidence"
+  opg_add_finding BLOCKED "$reason" "$path: $detail. DBA Action: $action" "$evidence"
+  opg_log INFO "MEDIA_READINESS|status=BLOCKED|reason=$reason|path=$path|source_exit_code=$rc|detail=$detail"
+  printf 'MEDIA READINESS : BLOCKED\nReason          : %s\nPath            : %s\nDetail          : %s\nDBA Action      : %s\n' \
+    "$reason" "$path" "$detail" "$action"
 }
 
 load_run_context() {
@@ -1085,8 +1140,13 @@ write_precheck_summary() {
 
   success=false
   [[ -s "${RUN_DIR}/patch_metadata.txt" && -s "${RUN_DIR}/patch_checksums.sha256" ]] && success=true
-  precheck_summary_add MEDIA_READINESS "$success" "${RUN_DIR}/patch_checksums.sha256" \
-    'MEDIA_STAGE_UNAVAILABLE DB_PATCH_MISSING OJVM_PATCH_MISSING OPATCH_ZIP_MISSING PATCH_SYMLINK README_MISSING PATCH_FILE_HASH_FAILED DB_PATCH_INTEGRITY_UNAVAILABLE OJVM_PATCH_INTEGRITY_UNAVAILABLE'
+  if [[ -n ${MEDIA_FAILURE_REASON:-} ]]; then
+    precheck_summary_add MEDIA_READINESS false "${RUN_DIR}/media_readiness.log" "$MEDIA_FAILURE_REASON" \
+      "$MEDIA_FAILURE_REASON. DBA Action: $MEDIA_FAILURE_ACTION"
+  else
+    precheck_summary_add MEDIA_READINESS "$success" "${RUN_DIR}/patch_checksums.sha256" \
+      'DB_PATCH_MISSING OJVM_PATCH_MISSING OPATCH_ZIP_MISSING PATCH_SYMLINK README_MISSING PATCH_FILE_HASH_FAILED DB_PATCH_INTEGRITY_UNAVAILABLE OJVM_PATCH_INTEGRITY_UNAVAILABLE'
+  fi
 
   success=false
   [[ -s "${RUN_DIR}/host_info.txt" && -s "${RUN_DIR}/oracle_version.txt" && -s "${RUN_DIR}/inventory_before.txt" ]] && success=true
@@ -1399,15 +1459,20 @@ perform_assessment() {
   init_new_run || return $?
   : >"${RUN_DIR}/findings.psv"; BLOCKED_COUNT=0; UNKNOWN_COUNT=0; CONDITIONAL_COUNT=0
   DATABASE_BACKUP_VERIFIED=false; ORACLE_HOME_RECOVERY_VERIFIED=false; ROLLBACK_PLAN_VERIFIED=false
-  if ! initialize_local_media; then
+  if initialize_local_media; then
+    :
+  else
+    record_media_readiness_failure "$?"
     if [[ "$assessment_mode" == precheck ]]; then
-      opg_add_finding BLOCKED MEDIA_STAGE_UNAVAILABLE "Lokale immutable patchmedia kon niet betrouwbaar worden gevalideerd." "${LOCAL_STAGE_ROOT}"
       opg_determine_assessment_status
       write_precheck_summary
       emit_precheck_result
       return "$ASSESSMENT_EXIT"
     fi
-    opg_write_state BLOCKED MEDIA || return 1
+    if ! opg_write_state BLOCKED MEDIA '' "$MEDIA_FAILURE_REASON" "$EXIT_BLOCKED"; then
+      opg_result_line "$EXIT_UNKNOWN" UNKNOWN STATE_WRITE
+      return "$EXIT_UNKNOWN"
+    fi
     opg_result_line "$EXIT_BLOCKED" BLOCKED MEDIA
     return "$EXIT_BLOCKED"
   fi
@@ -1576,7 +1641,7 @@ EOF
   if [[ "$ASSESSMENT_STATUS" == READY || "$ASSESSMENT_STATUS" == CONDITIONAL ]]; then
     opg_write_state 02_ASSESS_OK ASSESS || return 1
   else
-    opg_write_state BLOCKED ASSESS || return 1
+    opg_write_state BLOCKED ASSESS '' '' "$ASSESSMENT_EXIT" || return 1
   fi
   opg_result_line "$ASSESSMENT_EXIT" "$ASSESSMENT_STATUS" ASSESS
   return "$ASSESSMENT_EXIT"
