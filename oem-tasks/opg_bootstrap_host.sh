@@ -158,6 +158,9 @@ validate_config_candidate() {
         [[ "$raw" == "${key}="* && "${raw#*=}" != [[:space:]]* ]] || fail "config vereist shell KEY=VALUE zonder spaties rond '=': $key"
         [[ -z ${seen[$key]+x} ]] || fail "dubbele configsleutel: $key"
         seen[$key]=1
+        if [[ "$key" == IMMUTABLE_STAGE_RESERVE_MIB && ! "$value" =~ ^[1-9][0-9]{0,8}$ ]]; then
+            fail "IMMUTABLE_STAGE_RESERVE_MIB vereist een positief geheel aantal MiB"
+        fi
         semantic_value=$value
         if [[ "$value" == \"*\" || "$value" == \'*\' ]]; then semantic_value=${value:1:${#value}-2}; fi
         CONFIG_VALUES[$key]=$semantic_value

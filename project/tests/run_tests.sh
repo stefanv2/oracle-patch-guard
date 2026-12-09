@@ -114,6 +114,14 @@ cat >"$LOCAL_MEDIA_HELPER" <<EOF
 #!/usr/bin/env bash
 set -u
 if [[ \${1:-} == verify-purged-run && \${2:-} == R-PURGED && -f "$CASE_DIR/purge-record-valid" ]]; then exit 0; fi
+if [[ \${1:-} == check-stage-capacity && \${3:-} == JUL2026 && \${4:-} == $identity ]]; then
+  free=5476712448; required=2147483648; shortfall=0; rc=0
+  if [[ -f "$CASE_DIR/stage-capacity-bytes" ]]; then read -r free <"$CASE_DIR/stage-capacity-bytes"; fi
+  if (( free < required )); then shortfall=\$((required - free)); rc=20; fi
+  printf 'path=$stage/media; available_bytes=%s; required_bytes=%s; shortfall_bytes=%s; phase=%s filesystem=0:1 check=reserve\n' \
+    "\$free" "\$required" "\$shortfall" "\$2"
+  exit "\$rc"
+fi
 [[ \${1:-} == verify-active-stage && \${2:-} == JUL2026 ]] || exit 70
 db_hash=\$(sha256sum "$stage/media/JUL2026/39472050/payload.bin" | awk '{print \$1}')
 ojvm_hash=\$(sha256sum "$stage/media/JUL2026/39222882/payload.bin" | awk '{print \$1}')
@@ -479,6 +487,22 @@ fi
 setup_case localonly autostart_n; printf 'DBN:%s:N\n' "$HOME_DIR" >"$ORATAB"; enable_local_media; assess R58 >/dev/null; plan R58 >/dev/null; token=$(approval R58); mv "$PATCH_ROOT" "$CASE_DIR/remote.offline"
 guard apply --non-interactive --run-id R58 --approved-manifest "$RUN_ROOT/R58/patch_manifest.json" --approval-token "$token" >"$CASE_DIR/apply.out" 2>&1
 rc=$?; grep -Fq '"media_mode": "LOCAL_IMMUTABLE_V2"' "$RUN_ROOT/R58/patch_manifest.json" || rc=99; record 'Pilot07 apply gebruikt lokale immutable media zonder share-fallback' 0 "$rc" "$CASE_DIR/apply.out"
+
+setup_case localspace; enable_local_media
+printf '\nMIN_STAGE_FREE_MB=15360\n' >>"$CONFIG"
+precheck R-STAGE-PC; rc=$?
+grep -Eq '^READY\|STAGE_SPACE\|.*phase=PRECHECK ' "$RUN_ROOT/R-STAGE-PC/findings.psv" || rc=99
+record_precheck 'immutable PRECHECK accepteert 5223 MiB bij de standaardrestmarge' 10 "$rc" "$CASE_DIR/R-STAGE-PC.out"
+printf '%s\n' "$((2048 * 1024 * 1024))" >"$CASE_DIR/stage-capacity-bytes"
+assess R-STAGE-CAP; rc=$?
+grep -Eq '^READY\|STAGE_SPACE\|.*phase=ASSESS ' "$RUN_ROOT/R-STAGE-CAP/findings.psv" || rc=99
+record 'immutable ASSESS accepteert exact de restmarge' 10 "$rc" "$CASE_DIR/R-STAGE-CAP.out"
+plan R-STAGE-CAP >/dev/null; token=$(approval R-STAGE-CAP)
+printf '%s\n' "$((2047 * 1024 * 1024))" >"$CASE_DIR/stage-capacity-bytes"
+guard apply --non-interactive --run-id R-STAGE-CAP --approved-manifest "$RUN_ROOT/R-STAGE-CAP/patch_manifest.json" --approval-token "$token" >"$CASE_DIR/apply.out" 2>&1
+rc=$?; grep -Eq '^BLOCKED\|STAGE_SPACE_CHANGED\|.*phase=PREAPPLY ' "$RUN_ROOT/R-STAGE-CAP/preapply_findings.psv" || rc=99
+record 'immutable PREAPPLY blokkeert zodra de vrije ruimte is gedaald' 20 "$rc" "$CASE_DIR/apply.out"
+assert_no_downtime_started 'stagecapaciteitsblokkade bereikt geen downtime' R-STAGE-CAP
 
 setup_case localtamper autostart_n; printf 'DBN:%s:N\n' "$HOME_DIR" >"$ORATAB"; enable_local_media; assess R59 >/dev/null; plan R59 >/dev/null; token=$(approval R59); printf tamper >>"$LOCAL_STAGE/ready/JUL2026/1111111111111111111111111111111111111111111111111111111111111111/media/JUL2026/39472050/payload.bin"
 guard apply --non-interactive --run-id R59 --approved-manifest "$RUN_ROOT/R59/patch_manifest.json" --approval-token "$token" >"$CASE_DIR/apply.out" 2>&1; record 'Pilot07 lokale mediamutatie blokkeert vóór downtime' 20 $? "$CASE_DIR/apply.out"; assert_no_downtime_started 'lokale mediamutatie bereikt geen downtime' R59

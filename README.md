@@ -190,6 +190,7 @@ bash tests/run_oem_wrapper_tests.sh
 bash tests/run_release_layout_tests.sh
 bash tests/run_media_lock_fd_tests.sh
 bash tests/run_pilot07_tests.sh
+python3 tests/run_stage_capacity_tests.py
 bash tests/run_signer_pending_tests.sh
 bash tests/run_signer_batch_tests.sh
 bash tests/run_completion_publication_tests.sh

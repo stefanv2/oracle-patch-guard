@@ -29,7 +29,11 @@ OEM_BLACKOUT_MIN_REMAINING_SECONDS=300
 ASSESSMENT_MAX_AGE_MINUTES=60
 MIN_HOME_FREE_MB=10240
 MIN_INVENTORY_FREE_MB=2048
+# Alleen voor mediaroutes zonder immutable lokale staging.
 MIN_STAGE_FREE_MB=15360
+# Immutable lokale stage, standaard 2048 MiB. Stel expliciet in voor een stage-
+# filesystem dat ook RUN_ROOT, APPROVAL_ROOT of /tmp draagt.
+# IMMUTABLE_STAGE_RESERVE_MIB=2048
 MIN_TMP_FREE_MB=2048
 # Extra vrije ruimte voor gelijktijdige OPatch-backup en staging.
 OPATCH_UPGRADE_MIN_FREE_MB=1024

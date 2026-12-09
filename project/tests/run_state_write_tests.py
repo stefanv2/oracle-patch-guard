@@ -282,6 +282,27 @@ if apply_binary_patches; then exit 1; fi
 [[ "$OPG_STATE_WRITE_FAILED" == true && ! -e "$RUN_DIR/mutation" ]]
 grep -q '|PARTIAL|RETRY_BINARY_STARTED|DB_BINARY|' "$RUN_DIR/state_history.log"
 """, ("begin_apply_retry", "apply_binary_patches")))
+    checks.append(expect_failure("immutable retry checks capacity before consuming its checkpoint", """
+LOCAL_MEDIA_MODE=required
+APPROVED_MANIFEST="$RUN_DIR/approved"; APPROVAL_TOKEN="$RUN_DIR/token"
+retry_stage=before_db; retry_inventory_hash=inventory
+opg_verify_manifest_hash() { :; }; retry_inventory() { :; }; retry_window_valid() { :; }
+opg_sha256() { printf inventory; }; verify_approval() { :; }
+verify_manifest_databases_stopped() { :; }; require_ojvm_perl_after_shutdown() { :; }
+opg_write_state() { printf '%s\\n' "$*" >"$RUN_DIR/state"; }
+check_immutable_stage_capacity() {
+  [[ "$1" == RETRY ]] || return 99
+  STAGE_CAPACITY_DETAIL="phase=RETRY filesystem=8:1 check=reserve"
+  return "$capacity_rc"
+}
+for capacity_rc in "$EXIT_BLOCKED" "$EXIT_UNKNOWN"; do
+  rc=0; begin_apply_retry DB_BINARY >"$RUN_DIR/result" 2>&1 || rc=$?
+  [[ "$rc" == "$EXIT_BLOCKED" && ! -e "$RUN_DIR/state" ]]
+  grep -q 'phase=RETRY' "$RUN_DIR/result"
+done
+capacity_rc=0; begin_apply_retry DB_BINARY
+grep -Fxq 'RETRY_BINARY_STARTED DB_BINARY' "$RUN_DIR/state"
+""", ("begin_apply_retry",)))
     checks.append(mutation_state_failure(
         "state write failure after successful history stops next mutation",
         "cat() { command cat >/dev/null; return 1; }",

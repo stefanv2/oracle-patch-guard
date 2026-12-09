@@ -17,6 +17,7 @@ config = base / "etc/oracle-patch-guard/patchGD_guard.conf"
 values = dict(line.split("=", 1) for line in config.read_text().splitlines()
               if line and not line.startswith("#"))
 central = Path(values["PATCH_ROOT"])
+Path(values["APPROVAL_ROOT"]).mkdir(parents=True, exist_ok=True)
 cycle = central / "JUL2026"
 cycle.mkdir(parents=True)
 opatch = Path(values["OPATCH_ROOT"])
@@ -58,10 +59,12 @@ engine = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(engine)
 engine.roots = lambda: (pathlib.Path({central!r}), pathlib.Path({opg!r}),
     pathlib.Path({stage!r}), pathlib.Path({key!r}), os.getgid())
+engine.lifecycle_roots = lambda: (pathlib.Path({runs!r}), pathlib.Path({approvals!r}),
+    pathlib.Path({base!r}) / "var/lib/oracle-patch-guard")
 engine.main()
 """.format(base=str(base), engine=str(base / "usr/local/libexec/opg_media_stage_root.py"),
            central=str(central), opg=values["OPG_ROOT"], stage=values["LOCAL_STAGE_ROOT"],
-           key=values["APPROVAL_PUBLIC_KEY"]))
+           key=values["APPROVAL_PUBLIC_KEY"], runs=values["RUN_ROOT"], approvals=values["APPROVAL_ROOT"]))
 adapter.chmod(0o755)
 subprocess.run([str(adapter), "stage-active-cycle"], check=True)
 subprocess.run([str(adapter), "verify-active-stage", "JUL2026"], check=True)

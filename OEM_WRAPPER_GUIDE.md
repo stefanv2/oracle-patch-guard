@@ -157,6 +157,43 @@ extractie en marge. Gebruik een lokaal filesystem met POSIX-permissies,
 vaste stagepad is mogelijk. Houd `incoming`, `ready` en `purging` op hetzelfde
 filesystem en controleer SELinux Enforcing tijdens de hostacceptatie.
 
+### Capaciteit van immutable media
+
+Bij `LOCAL_MEDIA_MODE=required` bepaalt `IMMUTABLE_STAGE_RESERVE_MIB` hoeveel
+beschikbare ruimte na publicatie op het stagefilesystem moet overblijven. De
+standaard is 2048 MiB. Gebruik voor een aangepaste waarde een positief geheel
+aantal MiB zonder aanhalingstekens, bijvoorbeeld `IMMUTABLE_STAGE_RESERVE_MIB=3072`.
+Na publicatie schrijft OPG op de stage hoofdzakelijk pointer- en lifecyclemetadata.
+De standaard houdt ook ruimte vrij voor normale groei op een gedeeld `/var`.
+Het is een operationele marge en geen berekening van Oracle-schrijfvolumes.
+
+STAGE_MEDIA behoudt de dynamische piekberekening voor kopiëren en uitpakken.
+Daarnaast toetst het de verwachte blijvende bezetting plus de restmarge. De vrije
+ruimte moet aan beide grenzen voldoen. Achtergebleven `incoming`-data telt al
+mee in de beschikbare ruimte. STAGE_MEDIA meet opnieuw vóór publicatie en bij
+hergebruik. PRECHECK, ASSESS, PREAPPLY en muterende retry- en resume-routes
+controleren de actuele restmarge opnieuw. De bestaande eisen voor Oracle Home,
+inventory, tijdelijke bestanden, OPatch-upgrade en herstel blijven gelden.
+
+Bij een gedeeld filesystem met `RUN_ROOT`, `APPROVAL_ROOT` of `/tmp` moet de
+beheerder een expliciete restmarge van minimaal 2048 MiB kiezen op basis van
+het gezamenlijke ruimtegebruik. OPG telt daar geen afzonderlijke fictieve
+volumes bij op. De standaard dekt de beperkte OPG-context- en cleanupmetadata
+onder `/var/lib/oracle-patch-guard`. Alle betrokken mountlocaties moeten
+toegankelijk en meetbaar zijn. De controle gebruikt beschikbare bytes en
+inodes op het werkelijke stagefilesystem. De marge reserveert geen fysieke
+ruimte tegen gelijktijdige schrijvers.
+
+`MIN_STAGE_FREE_MB` blijft gelden voor mediaroutes zonder immutable staging.
+Kopieer een bestaande waarde voor die parameter niet automatisch naar de
+nieuwe instelling. Laat de nieuwe instelling weg als de standaard past. Neem
+een benodigde afwijking op in de centrale hostconfig en installeer de
+bijpassende BOOTSTRAP en mediahelper samen met de nieuwe wrapper. Ook bestaande
+immutable media worden op de nieuwe marge getoetst. Controleer bij een tekort
+het gemelde pad met `df -Pm` en `df -Pi` en maak ruimte vrij volgens het geldende
+retentiebeleid. Bij onbekende capaciteit blijft de fase geblokkeerd totdat de
+controleerbaarheid van het filesystem is hersteld.
+
 ### Migratie van legacy naar beheerde stage
 
 1. Plan de overstap zonder actieve stage-, patch- of cleanupjobs. Rond runs af

@@ -91,7 +91,7 @@ PY
   printf 'JUL2026\n' >"$CASE/central/oracle-patch-guard/config/active_cycle"
   sign_manifest
   export OPG_MEDIA_TEST_MODE=1 OPG_MEDIA_TEST_ROOT=$CASE
-  unset OPG_MEDIA_TEST_FREE_BYTES OPG_MEDIA_TEST_FREE_INODES
+  unset OPG_MEDIA_TEST_FREE_BYTES OPG_MEDIA_TEST_FREE_INODES OPG_MEDIA_TEST_STAGE_RESERVE_MIB
 }
 
 stage() { "$HELPER" stage-active-cycle >"$CASE/stage.out" 2>"$CASE/stage.err"; }
@@ -348,6 +348,30 @@ for layout in legacy managed; do
   stage; rc=$?
   grep -Fq "path=$(local_root)/incoming; available_inodes=0; required_inodes=" "$CASE/stage.err" || rc=99
   record "$layout: onvoldoende inodes op het stagefilesystem meldt pad en inodes" 20 "$rc"
+done
+setup_case residual managed
+export OPG_MEDIA_TEST_FREE_BYTES=$((100 * 1024 * 1024))
+stage; rc=$?
+[[ ! -e "$(local_root)/ready/JUL2026/active_stage" ]] || rc=99
+grep -q 'check=projected-reserve' "$CASE/stage.err" || rc=99
+record 'voldoende stagingpiek maar onvoldoende verwachte restmarge blokkeert publicatie' 20 "$rc"
+setup_case residual_reuse managed
+stage >/dev/null
+pointer_before=$(stat -c '%i' "$(local_root)/ready/JUL2026/active_stage")
+export OPG_MEDIA_TEST_FREE_BYTES=$((2047 * 1024 * 1024))
+stage; rc=$?
+[[ $(stat -c '%i' "$(local_root)/ready/JUL2026/active_stage") == "$pointer_before" ]] || rc=99
+grep -q 'check=reserve' "$CASE/stage.err" || rc=99
+record 'hergebruik met te weinig restmarge laat de bestaande pointer intact' 20 "$rc"
+setup_case residual_lifecycle managed
+export OPG_MEDIA_TEST_FREE_BYTES=$((5223 * 1024 * 1024))
+stage; record 'SV2210620-model: stagingpiek en restmarge passen' 0 $?
+for sample in PRECHECK:5223:0 ASSESS:2048:0 PREAPPLY:2047:20; do
+  IFS=: read -r phase mib expected <<<"$sample"
+  export OPG_MEDIA_TEST_FREE_BYTES=$((mib * 1024 * 1024))
+  "$HELPER" check-stage-capacity "$phase" JUL2026 "$(manifest_hash)" >"$CASE/capacity.log" 2>&1; rc=$?
+  grep -Fq "phase=$phase " "$CASE/capacity.log" || rc=99
+  record "$phase meet actuele vrije ruimte ($mib MiB)" "$expected" "$rc"
 done
 setup_case interrupted; mkdir -p "$(local_root)/incoming/JUL2026.abandoned"; printf partial >"$(local_root)/incoming/JUL2026.abandoned/file"; stage; record 'onvolledige incoming wordt nooit als ready hergebruikt' 0 $?
 setup_case corrupt; printf 'not a zip' >"$CASE/central/JUL2026/p39472050_190000_Linux-x86-64.zip"; sign_manifest; stage; record 'corrupte ZIP wordt vóór publicatie geblokkeerd' 20 $?

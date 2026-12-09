@@ -320,6 +320,33 @@ record_media_readiness_failure() {
     "$reason" "$path" "$detail" "$action"
 }
 
+check_immutable_stage_capacity() {
+  local phase=$1 rc=0 output
+  local prefix="path=$PATCH_ROOT; " ready_re='^available_bytes=[0-9]+; required_bytes=[1-9][0-9]*; shortfall_bytes=0; phase=([A-Z]+) filesystem=[0-9]+:[0-9]+ check=reserve$'
+  STAGE_CAPACITY_DETAIL="phase=$phase path=$PATCH_ROOT filesystem=unknown. DBA Action: Verify the installed media helper and mounts."
+  if ! validate_media_helper_trust; then return "$EXIT_UNKNOWN"; fi
+  # The installed helper takes its capacity policy from the fixed host config.
+  if [[ ${OPG_TEST_MODE:-0} != 1 && ${CONFIG_FILE:-} != /etc/oracle-patch-guard/patchGD_guard.conf ]] &&
+     ! cmp -s -- "${CONFIG_FILE:-}" /etc/oracle-patch-guard/patchGD_guard.conf; then
+    STAGE_CAPACITY_DETAIL="phase=$phase path=$PATCH_ROOT filesystem=unknown. DBA Action: Use the installed host config for immutable stage capacity."
+    return "$EXIT_UNKNOWN"
+  fi
+  output=$("$MEDIA_STAGE_HELPER" check-stage-capacity "$phase" "$MONTH" "$LOCAL_MEDIA_IDENTITY" 2>&1) || rc=$?
+  if (( rc == 0 )); then
+    [[ "$output" == "$prefix"* && "${output#"$prefix"}" =~ $ready_re &&
+       "${BASH_REMATCH[1]}" == "$phase" ]] || return "$EXIT_UNKNOWN"
+  elif [[ "$output" != *"phase=$phase "* || "$output" != *"filesystem="* ]]; then
+    return "$EXIT_UNKNOWN"
+  fi
+  STAGE_CAPACITY_DETAIL=${output//|/ }
+  STAGE_CAPACITY_DETAIL=${STAGE_CAPACITY_DETAIL//$'\n'/ }
+  STAGE_CAPACITY_DETAIL=${STAGE_CAPACITY_DETAIL//$'\r'/ }
+  case "$rc" in
+    0|"$EXIT_BLOCKED") return "$rc" ;;
+    *) return "$EXIT_UNKNOWN" ;;
+  esac
+}
+
 load_run_context() {
   local state_file="${RUN_DIR}/execution_state.json" manifest="${RUN_DIR}/patch_manifest.json"
   [[ -r "$state_file" && -r "$manifest" ]] || return 1
@@ -1587,7 +1614,19 @@ perform_assessment() {
   detect_prior_runs
   check_path_space "$TARGET_ORACLE_HOME" "$MIN_HOME_FREE_MB" HOME_SPACE "Oracle Home"
   [[ -n "$central_inventory" && -d "$central_inventory" ]] && check_path_space "$central_inventory" "$MIN_INVENTORY_FREE_MB" INVENTORY_SPACE "central inventory"
-  [[ -d "$PATCH_ROOT" ]] && check_path_space "$PATCH_ROOT" "$MIN_STAGE_FREE_MB" STAGE_SPACE "patchstage"
+  if [[ "$LOCAL_MEDIA_MODE" == required ]]; then
+    local stage_phase=ASSESS
+    [[ "$assessment_mode" != precheck ]] || stage_phase=PRECHECK
+    check_immutable_stage_capacity "$stage_phase"; rc=$?
+    case "$rc" in
+      0) opg_add_finding READY STAGE_SPACE "$STAGE_CAPACITY_DETAIL" "$PATCH_ROOT" ;;
+      "$EXIT_BLOCKED") opg_add_finding BLOCKED STAGE_SPACE "$STAGE_CAPACITY_DETAIL" "$PATCH_ROOT" ;;
+      *) opg_add_finding UNKNOWN STAGE_SPACE "$STAGE_CAPACITY_DETAIL" "$PATCH_ROOT" ;;
+    esac
+    if (( rc != 0 )); then printf 'STAGE CAPACITY | %s\n' "$STAGE_CAPACITY_DETAIL"; fi
+  elif [[ -d "$PATCH_ROOT" ]]; then
+    check_path_space "$PATCH_ROOT" "$MIN_STAGE_FREE_MB" STAGE_SPACE "patchstage"
+  fi
   check_path_space /tmp "$MIN_TMP_FREE_MB" TMP_SPACE "/tmp"
 
   if run_optional_check backup "$BACKUP_CHECK_COMMAND" true; then DATABASE_BACKUP_VERIFIED=true; else DATABASE_BACKUP_VERIFIED=false; opg_add_finding BLOCKED BACKUP_NOT_VERIFIED "Recente bruikbare databaseback-up is niet aantoonbaar geverifieerd." "${RUN_DIR}/backup.txt"; fi
@@ -2072,7 +2111,16 @@ perform_preapply_recheck() {
   else
     preapply_add UNKNOWN INVENTORY_PATH_UNKNOWN "Central inventorypad kon direct vóór apply niet worden gecontroleerd." "${central_inventory:-UNKNOWN}"
   fi
-  preapply_check_space "$PATCH_ROOT" "$MIN_STAGE_FREE_MB" STAGE_SPACE_CHANGED
+  if [[ "$LOCAL_MEDIA_MODE" == required ]]; then
+    check_immutable_stage_capacity PREAPPLY; rc=$?
+    case "$rc" in
+      "$EXIT_BLOCKED") preapply_add BLOCKED STAGE_SPACE_CHANGED "$STAGE_CAPACITY_DETAIL" "$PATCH_ROOT" ;;
+      "$EXIT_UNKNOWN") preapply_add UNKNOWN STAGE_SPACE_CHANGED "$STAGE_CAPACITY_DETAIL" "$PATCH_ROOT" ;;
+    esac
+    if (( rc != 0 )); then printf 'STAGE CAPACITY | %s\n' "$STAGE_CAPACITY_DETAIL"; fi
+  else
+    preapply_check_space "$PATCH_ROOT" "$MIN_STAGE_FREE_MB" STAGE_SPACE_CHANGED
+  fi
   preapply_check_space /tmp "$MIN_TMP_FREE_MB" TMP_SPACE_CHANGED
 
   if run_optional_check preapply_backup "$BACKUP_CHECK_COMMAND" true backup; then :; else rc=$?; (( rc == 2 )) && preapply_add BLOCKED BACKUP_CHANGED "Back-upvalidatie faalt direct vóór apply." "${RUN_DIR}/preapply_backup.txt"; (( rc != 2 )) && preapply_add UNKNOWN BACKUP_RECHECK_UNKNOWN "Back-upvalidatie kon direct vóór apply niet betrouwbaar worden uitgevoerd." "${RUN_DIR}/preapply_backup.txt"; fi
@@ -3000,6 +3048,10 @@ begin_apply_retry() {
     verify_approval "$APPROVED_MANIFEST" "$APPROVAL_TOKEN" &&
     verify_manifest_databases_stopped; then
     require_ojvm_perl_after_shutdown "$retry_stage" || return "$EXIT_BLOCKED"
+    if [[ ${LOCAL_MEDIA_MODE:-disabled} == required ]] && ! check_immutable_stage_capacity RETRY; then
+      opg_log ERROR "STAGE_SPACE_CHANGED|$STAGE_CAPACITY_DETAIL"
+      return "$EXIT_BLOCKED"
+    fi
     opg_write_state RETRY_BINARY_STARTED "$phase"
     return $?
   fi
@@ -3589,6 +3641,12 @@ perform_resume() {
   # Wordt indirect gelezen door opg_run_capture uit de ingeladen core-library.
   # shellcheck disable=SC2034
   OPG_READ_ONLY_PHASE=false
+  if [[ ${LOCAL_MEDIA_MODE:-disabled} == required && "$CURRENT_STATE" != 12_COMPLETE ]] &&
+     ! check_immutable_stage_capacity RESUME; then
+    opg_log ERROR "STAGE_SPACE_CHANGED|$STAGE_CAPACITY_DETAIL"
+    opg_result_line "$EXIT_MANUAL" MANUAL_INTERVENTION_REQUIRED MEDIA
+    return "$EXIT_MANUAL"
+  fi
   case "$CURRENT_STATE:$CURRENT_PHASE" in
     MEDIA_VALIDATED:OPATCH_UPGRADE|OPATCH_STAGED:OPATCH_UPGRADE|OPATCH_BACKED_UP:OPATCH_UPGRADE|OPATCH_INSTALLED_UNVERIFIED:OPATCH_UPGRADE|OPATCH_READY:OPATCH_UPGRADE|PARTIAL:OPATCH_STAGED|PARTIAL:OPATCH_BACKED_UP|PARTIAL:OPATCH_INSTALLED_UNVERIFIED)
       report_home_clients resume_preapply

@@ -103,6 +103,9 @@ def case(work, private, public, route, fault):
         variables.update(APPROVED_MANIFEST="", APPROVAL_TOKEN="")
     if fault == "dry_run":
         variables.update(DRY_RUN="true", APPROVED_MANIFEST="", APPROVAL_TOKEN="")
+    capacity_rc = {"capacity_ready": "0", "capacity_low": "20", "capacity_unknown": "30"}
+    if fault in capacity_rc:
+        variables.update(LOCAL_MEDIA_MODE="required", CAPACITY_RC=capacity_rc[fault])
     code = "source " + shlex.quote(str(ROOT / "lib/opg_core.sh")) + "\n"
     code += "\n".join(function(n) for n in (
         "approval_public_key_sha256", "verify_approval", "report_approval_blocked", "perform_resume"))
@@ -111,6 +114,12 @@ def case(work, private, public, route, fault):
     code += r'''
 load_run_context() { :; }
 initialize_local_media() { :; }
+check_immutable_stage_capacity() {
+  [[ "$1" == RESUME ]] || return 99
+  printf '%s\n' "$1" >"$RUN_DIR/capacity-phase"
+  STAGE_CAPACITY_DETAIL="phase=RESUME filesystem=8:1 check=reserve"
+  return "$CAPACITY_RC"
+}
 opg_acquire_lock() { :; }
 opg_release_lock() { :; }
 recheck_host_platform() { :; }
@@ -142,9 +151,14 @@ perform_resume
 '''
     result = subprocess.run(["bash", "-o", "pipefail", "-c", code],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
-    allowed = fault in ("valid", "dry_run") or state == "12_COMPLETE"
+    allowed = fault in ("valid", "dry_run", "capacity_ready") or state == "12_COMPLETE"
     expected_mutation = allowed and fault != "dry_run" and state != "12_COMPLETE"
-    assert result.returncode == (0 if allowed else 20), (route, fault, result.stdout, result.stderr)
+    expected_rc = 50 if fault in ("capacity_low", "capacity_unknown") else (0 if allowed else 20)
+    assert result.returncode == expected_rc, (route, fault, result.stdout, result.stderr)
+    if fault in capacity_rc:
+        assert (work / "capacity-phase").read_text() == "RESUME\n"
+        if expected_rc:
+            assert "status=MANUAL_INTERVENTION_REQUIRED|phase=MEDIA|exit_code=50" in result.stdout, result.stdout
     assert (work / "mutations").exists() == expected_mutation, (route, fault, "mutation boundary")
     assert (work / "execution_state.json").read_text() == "original recovery state\n"
 
@@ -167,6 +181,11 @@ def main():
                 work.mkdir()
                 case(work, private, public, route, fault)
                 count += 1
+        for fault in ("capacity_ready", "capacity_low", "capacity_unknown"):
+            work = base / str(count)
+            work.mkdir()
+            case(work, private, public, "PARTIAL:DB_BINARY", fault)
+            count += 1
     print("Resume authorization: {} cases passed".format(count))
 
 

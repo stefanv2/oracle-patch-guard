@@ -32,6 +32,9 @@ SAFE_ISO = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$
 FORMAT = "OPG_TREE_HASH_V2"
 LEGACY_STAGE_ROOT = Path("/u01/stage/oracle-patch-guard")
 MANAGED_STAGE_ROOT = Path("/var/lib/oracle-patch-guard/stage")
+MIB = 1024 * 1024
+DEFAULT_STAGE_RESERVE_MIB = 2048
+STAGE_CAPACITY_PHASES = {"PRECHECK", "ASSESS", "PREAPPLY", "RETRY", "RESUME"}
 
 
 def die(code, message):
@@ -668,7 +671,121 @@ def verify_published(cycle, local, expected_identity=None, gid=None):
     if not SAFE_HASH.fullmatch(identity) or (expected_identity and identity != expected_identity):
         die(EXIT_BLOCKED, "active-stage identiteit is ongeldig of gewijzigd")
     if gid is None: gid = roots()[4]
-    print(verify_identity(cycle, local, identity, gid, pointer))
+    return verify_identity(cycle, local, identity, gid, pointer)
+
+
+def stage_reserve_setting():
+    if os.environ.get("OPG_MEDIA_TEST_MODE") == "1":
+        value = os.environ.get("OPG_MEDIA_TEST_STAGE_RESERVE_MIB", str(DEFAULT_STAGE_RESERVE_MIB))
+    else:
+        config = Path("/etc/oracle-patch-guard/patchGD_guard.conf").read_text(encoding="utf-8")
+        values = re.findall(r"(?m)^[ \t]*IMMUTABLE_STAGE_RESERVE_MIB([ \t]*=[^\r\n]*)", config)
+        if len(values) > 1:
+            die(EXIT_BLOCKED, "dubbele IMMUTABLE_STAGE_RESERVE_MIB")
+        if not values:
+            return None
+        value = values[0].rstrip(" \t")
+        if not value.startswith("="):
+            die(EXIT_BLOCKED, "IMMUTABLE_STAGE_RESERVE_MIB vereist KEY=VALUE zonder spaties rond '='")
+        value = value[1:]
+    if not re.fullmatch(r"[1-9][0-9]{0,8}", value):
+        die(EXIT_BLOCKED, "IMMUTABLE_STAGE_RESERVE_MIB vereist een positief geheel aantal MiB")
+    return int(value)
+
+
+def stage_device(paths, phase):
+    devices = set()
+    for path in paths:
+        try:
+            info = path.lstat()
+            if not stat.S_ISDIR(info.st_mode):
+                raise NotADirectoryError(str(path))
+        except OSError:
+            die(EXIT_UNKNOWN, f"phase={phase} path={path} filesystem=unknown; "
+                              "DBA Action: Verify the stage directories and their mounts.")
+        devices.add(info.st_dev)
+    if len(devices) != 1:
+        die(EXIT_BLOCKED, f"phase={phase} path={paths[-1]} filesystem=mismatch; "
+                          "DBA Action: Keep incoming and published media on one stage filesystem.")
+    return devices.pop()
+
+
+def stage_reserve(path, device, phase):
+    run_root, approval_root, context_root = lifecycle_roots()
+    setting = stage_reserve_setting()
+    shared = []
+    for name, location in (("RUN_ROOT", run_root), ("APPROVAL_ROOT", approval_root),
+                           ("CONTEXT_ROOT", context_root), ("/tmp", Path("/tmp"))):
+        try:
+            info = location.stat()
+            if not stat.S_ISDIR(info.st_mode):
+                raise NotADirectoryError(str(location))
+        except OSError:
+            die(EXIT_UNKNOWN, f"phase={phase} path={path} filesystem={os.major(device)}:{os.minor(device)} "
+                              f"writer={name} writer_path={location}; "
+                              "DBA Action: Verify the configured write directory and its mount.")
+        if info.st_dev == device:
+            shared.append(name)
+    # Context and cleanup metadata are covered by the stage baseline. Run logs,
+    # approval evidence and temporary workloads can grow independently.
+    if any(name != "CONTEXT_ROOT" for name in shared) and (setting is None or setting < DEFAULT_STAGE_RESERVE_MIB):
+        die(EXIT_BLOCKED, f"phase={phase} path={path} filesystem={os.major(device)}:{os.minor(device)} "
+                          f"shared={','.join(shared)}; DBA Action: Set an explicit IMMUTABLE_STAGE_RESERVE_MIB "
+                          f"of at least {DEFAULT_STAGE_RESERVE_MIB} MiB covering all shared writes.")
+    return (setting if setting is not None else DEFAULT_STAGE_RESERVE_MIB) * MIB
+
+
+def require_stage_capacity(path, device, phase, check, required_bytes, required_inodes=1):
+    label = f"phase={phase} filesystem={os.major(device)}:{os.minor(device)} check={check}"
+    try:
+        if path.stat().st_dev != device:
+            raise OSError("stage mount changed")
+        info = os.statvfs(path)
+        if path.stat().st_dev != device:
+            raise OSError("stage mount changed")
+        if info.f_frsize <= 0 or info.f_files <= 0 or info.f_bavail < 0 or info.f_favail < 0:
+            raise ValueError("unreliable filesystem measurement")
+        available_bytes = info.f_bavail * info.f_frsize
+        available_inodes = info.f_favail
+        if os.environ.get("OPG_MEDIA_TEST_MODE") == "1":
+            available_bytes = int(os.environ.get("OPG_MEDIA_TEST_FREE_BYTES", available_bytes))
+            available_inodes = int(os.environ.get("OPG_MEDIA_TEST_FREE_INODES", available_inodes))
+        if available_bytes < 0 or available_inodes < 0:
+            raise ValueError("unreliable filesystem measurement")
+    except (OSError, ValueError):
+        die(EXIT_UNKNOWN, f"path={path}; {label}; DBA Action: Verify mount, available space and inodes.")
+    details = (f"path={path}; available_bytes={available_bytes}; required_bytes={required_bytes}; "
+               f"shortfall_bytes={max(0, required_bytes - available_bytes)}; {label}")
+    if available_bytes < required_bytes:
+        die(EXIT_BLOCKED, details + "; DBA Action: Free space using approved retention procedures, then retry.")
+    if available_inodes < required_inodes:
+        die(EXIT_BLOCKED, f"path={path}; available_inodes={available_inodes}; required_inodes={required_inodes}; "
+                          f"shortfall_inodes={required_inodes - available_inodes}; {label}; "
+                          "DBA Action: Free inodes using approved retention procedures, then retry.")
+    return details
+
+
+def check_published_stage_capacity(local, phase, cycle, identity):
+    validate_local_parents(local)
+    stage = local / "ready" / cycle / identity
+    media = stage / "media"
+    device = stage_device((local / "incoming", stage.parent, media, stage / "opatch"), phase)
+    required = stage_reserve(media, device, phase)
+    print(require_stage_capacity(media, device, phase, "reserve", required))
+
+
+def publish_stage_pointer(local, cycle, identity, gid, ready_cycle, device, reserve):
+    pointer_tmp = ready_cycle / f".active_stage.{os.getpid()}"
+    # Check before allocating the pointer and again after accounting for it.
+    require_stage_capacity(ready_cycle, device, "STAGE_MEDIA", "reserve", reserve)
+    pointer_tmp.write_text(identity + "\n", encoding="ascii")
+    os.chown(pointer_tmp, 0 if os.geteuid() == 0 else os.getuid(), gid)
+    os.chmod(pointer_tmp, 0o440)
+    require_stage_capacity(ready_cycle, device, "STAGE_MEDIA", "reserve", reserve)
+    os.replace(pointer_tmp, ready_cycle / "active_stage")
+    result = verify_published(cycle, local, identity, gid)
+    require_stage_capacity(ready_cycle, device, "STAGE_MEDIA", "reserve", reserve)
+    print(result)
 
 
 def stage_active_cycle_locked():
@@ -688,18 +805,16 @@ def stage_active_cycle():
     incoming_root.mkdir(mode=0o750, exist_ok=True)
     ready_cycle.mkdir(parents=True, exist_ok=True, mode=0o750)
     for controlled in (local, incoming_root, local / "ready", ready_cycle): secure_directory(controlled, gid)
-    if incoming_root.stat().st_dev != ready_cycle.stat().st_dev:
-        die(EXIT_BLOCKED, f"stage-incoming en ready moeten op hetzelfde filesystem staan: {incoming_root}; {ready_cycle}")
+    device = stage_device((incoming_root, ready_cycle), "STAGE_MEDIA")
+    reserve = stage_reserve(incoming_root, device, "STAGE_MEDIA")
     if final.exists():
         verify_identity(cycle, local, identity, gid)
-        pointer_tmp = ready_cycle / f".active_stage.{os.getpid()}"
-        pointer_tmp.write_text(identity + "\n", encoding="ascii")
-        os.chown(pointer_tmp, 0 if os.geteuid() == 0 else os.getuid(), gid); os.chmod(pointer_tmp, 0o440)
-        os.replace(pointer_tmp, ready_cycle / "active_stage")
-        verify_published(cycle, local, identity, gid)
+        stage_device((incoming_root, ready_cycle, final / "media", final / "opatch"), "STAGE_MEDIA")
+        publish_stage_pointer(local, cycle, identity, gid, ready_cycle, device, reserve)
         return
     required_bytes = sum(item["size"] for item in artifacts.values())
     required_inodes = 1024
+    retained_bytes = artifacts["opatch"]["size"]
     for name in ("db_ru", "ojvm", "opatch"):
         source = (cycle_dir if name != "opatch" else central / "opatch") / artifacts[name]["filename"]
         try:
@@ -708,22 +823,17 @@ def stage_active_cycle():
                 conf["DB_RU_PATCH_ID"] if name == "db_ru" else conf["OJVM_PATCH_ID"] if name == "ojvm" else "OPatch",
                 name in ("db_ru", "ojvm"))
             required_inodes += count
-            if name != "opatch": required_bytes += unpacked
+            if name != "opatch":
+                required_bytes += unpacked
+                retained_bytes += unpacked
         except (OSError, zipfile.BadZipFile):
             die(EXIT_BLOCKED, f"corrupte/onleesbare transport-ZIP voor {name}")
-    required_bytes = required_bytes + required_bytes // 10 + 64 * 1024 * 1024
-    available_bytes = shutil.disk_usage(incoming_root).free
-    available_inodes = os.statvfs(incoming_root).f_favail
-    if os.environ.get("OPG_MEDIA_TEST_MODE") == "1" and "OPG_MEDIA_TEST_FREE_BYTES" in os.environ:
-        available_bytes = int(os.environ["OPG_MEDIA_TEST_FREE_BYTES"])
-    if os.environ.get("OPG_MEDIA_TEST_MODE") == "1" and "OPG_MEDIA_TEST_FREE_INODES" in os.environ:
-        available_inodes = int(os.environ["OPG_MEDIA_TEST_FREE_INODES"])
-    if available_bytes < required_bytes:
-        die(EXIT_BLOCKED, f"onvoldoende lokale vrije ruimte voor copy en extractie: "
-                          f"path={incoming_root}; available_bytes={available_bytes}; required_bytes={required_bytes}")
-    if available_inodes < required_inodes:
-        die(EXIT_BLOCKED, f"onvoldoende lokale vrije inodes voor extractie: "
-                          f"path={incoming_root}; available_inodes={available_inodes}; required_inodes={required_inodes}")
+    required_bytes += required_bytes // 10 + 64 * MIB
+    require_stage_capacity(incoming_root, device, "STAGE_MEDIA", "peak", required_bytes, required_inodes)
+    # Use the same allocation allowance for the retained files. Staging peak
+    # and projected post-publication space are separate bounds, not additive.
+    retained_bytes += retained_bytes // 10 + 64 * MIB
+    require_stage_capacity(incoming_root, device, "STAGE_MEDIA", "projected-reserve", retained_bytes + reserve)
     incoming = Path(tempfile.mkdtemp(prefix=f"{cycle}.{identity}.", dir=incoming_root))
     started = time.monotonic()
     try:
@@ -780,6 +890,7 @@ def stage_active_cycle():
         _, oracle_uid, _ = stage_security_ids(gid)
         execution_owner = os.getuid() if os.environ.get("OPG_MEDIA_TEST_MODE") == "1" else oracle_uid
         secure_tree(incoming, gid, execution_owner)
+        require_stage_capacity(ready_cycle, device, "STAGE_MEDIA", "reserve", reserve)
         try:
             os.rename(incoming, final)
         except OSError as exc:
@@ -788,11 +899,7 @@ def stage_active_cycle():
             # Een gelijktijdige identieke publisher won de race. Accepteer die
             # uitsluitend na volledige inhouds- en permissionverificatie.
             verify_identity(cycle, local, identity, gid)
-        pointer_tmp = ready_cycle / f".active_stage.{os.getpid()}"
-        pointer_tmp.write_text(identity + "\n", encoding="ascii")
-        os.chown(pointer_tmp, 0 if os.geteuid() == 0 else os.getuid(), gid); os.chmod(pointer_tmp, 0o440)
-        os.replace(pointer_tmp, ready_cycle / "active_stage")
-        verify_published(cycle, local, identity, gid)
+        publish_stage_pointer(local, cycle, identity, gid, ready_cycle, device, reserve)
     except BaseException:
         # Bewust geen destructieve automatische cleanup; incoming is recovery-evidence.
         raise
@@ -1122,15 +1229,22 @@ def verify_purged_run(run_id):
 
 
 def main():
+    if len(sys.argv) == 5 and sys.argv[1] == "check-stage-capacity":
+        _, _, phase, cycle, identity = sys.argv
+        if phase not in STAGE_CAPACITY_PHASES or not SAFE_CYCLE.fullmatch(cycle) or not SAFE_HASH.fullmatch(identity):
+            die(70, "ongeldige stage-capaciteitsargumenten")
+        check_published_stage_capacity(roots()[2], phase, cycle, identity)
+        return
     if len(sys.argv) not in (2, 3):
-        die(70, "gebruik: opg_media_stage_root.sh {stage-active-cycle|verify-active-stage CYCLE|validate-completion RUN_ID|purge-run RUN_ID|verify-purged-run RUN_ID}")
+        die(70, "gebruik: opg_media_stage_root.sh {stage-active-cycle|verify-active-stage CYCLE|"
+                "check-stage-capacity PHASE CYCLE IDENTITY|validate-completion RUN_ID|purge-run RUN_ID|verify-purged-run RUN_ID}")
     action = sys.argv[1]
     if action == "stage-active-cycle" and len(sys.argv) == 2:
         stage_active_cycle_locked()
     elif action == "verify-active-stage" and len(sys.argv) == 3 and SAFE_CYCLE.fullmatch(sys.argv[2]):
         _, _, local, _, _ = roots()
         with media_lock(local, roots()[4], False):
-            verify_published(sys.argv[2], local)
+            print(verify_published(sys.argv[2], local))
     elif action == "validate-completion" and len(sys.argv) == 3:
         validate_historical_context(sys.argv[2])
     elif action == "purge-run" and len(sys.argv) == 3:
