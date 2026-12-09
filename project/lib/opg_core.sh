@@ -339,18 +339,28 @@ opg_mock_command() {
         printf 'Oracle Database 19c\nNo target patches installed.\n' >>"$output_file"
       fi ;;
     preapply_lsinventory)
+      printf 'Oracle Home       : %s\nOracle Database 19c\n' "$TARGET_ORACLE_HOME" >>"$output_file"
       if [[ ${MOCK_PREAPPLY_INVENTORY:-NONE} == BOTH ]]; then
-        printf 'Oracle Database 19c\nPatch %s : applied\nPatch %s : applied\n' "${DB_PATCH:-0}" "${OJVM_PATCH:-0}" >>"$output_file"
+        printf 'Interim patches (2) :\nPatch %s : applied\nPatch %s : applied\n' "${DB_PATCH:-0}" "${OJVM_PATCH:-0}" >>"$output_file"
       elif [[ ${MOCK_PREAPPLY_INVENTORY:-NONE} == DB_ONLY ]]; then
-        printf 'Oracle Database 19c\nPatch %s : applied\n' "${DB_PATCH:-0}" >>"$output_file"
+        printf 'Interim patches (1) :\nPatch %s : applied\n' "${DB_PATCH:-0}" >>"$output_file"
       else
-        printf 'Oracle Database 19c\nNo target patches installed.\n' >>"$output_file"
-      fi ;;
+        printf 'There are no Interim patches installed in this Oracle Home.\n' >>"$output_file"
+      fi
+      printf '\nOPatch succeeded.\n' >>"$output_file" ;;
     verify_db_ru)
       printf 'Patch %s : applied\n' "${DB_PATCH:-0}" >>"$output_file" ;;
-    opatch_lsinventory_after|opatch_upgrade_inventory|verify_ojvm|verify_ojvm_resume)
+    opatch_lsinventory_after|verify_ojvm|verify_ojvm_resume)
       printf 'Oracle Database 19c\nPatch %s : applied\nPatch %s : applied\n' "${DB_PATCH:-0}" "${OJVM_PATCH:-0}" >>"$output_file" ;;
-    resume_inventory|resume_oem_inventory)
+    opatch_upgrade_inventory|resume_oem_inventory)
+      printf 'Oracle Home       : %s\nOracle Database 19c\n' "$TARGET_ORACLE_HOME" >>"$output_file"
+      if [[ "$label" == opatch_upgrade_inventory || ${MOCK_RESUME_INVENTORY:-DB_ONLY} == BOTH ]]; then
+        printf 'Interim patches (2) :\nPatch %s : applied\nPatch %s : applied\n' "${DB_PATCH:-0}" "${OJVM_PATCH:-0}" >>"$output_file"
+      else
+        printf 'Interim patches (1) :\nPatch %s : applied\n' "${DB_PATCH:-0}" >>"$output_file"
+      fi
+      printf '\nOPatch succeeded.\n' >>"$output_file" ;;
+    resume_inventory)
       if [[ ${MOCK_RESUME_INVENTORY:-DB_ONLY} == BOTH ]]; then
         printf 'Patch %s : applied\nPatch %s : applied\n' "${DB_PATCH:-0}" "${OJVM_PATCH:-0}" >>"$output_file"
       else

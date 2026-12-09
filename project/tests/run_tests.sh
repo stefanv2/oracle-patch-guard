@@ -1464,6 +1464,7 @@ record 'OEM-refresh-RESUME vanuit oude RESUME-state voltooit uitsluitend validat
   source "$ROOT/lib/opg_core.sh"
   # shellcheck source=/dev/null
   source <(sed -n -e '/^inventory_contains_patch() {$/,/^}$/p' \
+    -e '/^verify_opatch_inventory() {$/,/^}$/p' \
     -e '/^validate_sqlpatch_readiness_output() {$/,/^}$/p' \
     -e '/^verify_database_state_unchanged() {$/,/^}$/p' \
     -e '/^verify_oem_refresh_patch_status() {$/,/^}$/p' "$ROOT/patchGD_guard.sh")
@@ -1477,7 +1478,10 @@ record 'OEM-refresh-RESUME vanuit oude RESUME-state voltooit uitsluitend validat
   }
   pgrep() { echo 12345; }
   readlink() { printf '%s/bin/oracle\n' "$TARGET_ORACLE_HOME"; }
-  opg_run_capture() { printf 'Patch %s : applied\n' "$DB_PATCH" "$OJVM_PATCH" >"$2"; }
+  opg_run_capture() {
+    printf 'Oracle Home : %s\nInterim patches (2) :\nPatch %s : applied\nPatch %s : applied\n\nOPatch succeeded.\n' \
+      "$TARGET_ORACLE_HOME" "$DB_PATCH" "$OJVM_PATCH" >"$2"
+  }
   opg_sqlplus() {
     printf 'DB|DB1|PRIMARY|READ WRITE|NO\nPDB|\nSERVICES|\nCOMPONENT_INVALID|0\nASM_FILES|0\n' >"$4"
     printf 'SQLPATCH|%s|%s|SUCCESS|20261204091500123456\n' "$DB_PATCH" "${fixture_action:-APPLY}" >>"$4"

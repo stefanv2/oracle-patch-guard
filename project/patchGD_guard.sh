@@ -648,6 +648,39 @@ write_mock_registry_inventory() {
   fi
 }
 
+verify_opatch_inventory() {
+  local file=$1
+  [[ -f "$file" && -r "$file" && -s "$file" ]] || return 1
+  # lsinventory -detail lists filenames as data. A code in a filename is
+  # distinct from an Oracle or SQL*Plus diagnostic.
+  LC_ALL=C awk '
+    {
+      line = tolower($0)
+      sub(/^[[:space:]]+/, "", line)
+      sub(/[[:space:]]+$/, "", line)
+      if (line == "") next
+      last = line
+      if (line == "opatch succeeded.") successes++
+      if (line ~ /(^|[^[:alnum:]_.\/-])(ora|sp2)-[0-9]+[[:space:]]*:/ ||
+          line ~ /^(ora|sp2)-[0-9]+([[:space:]]|$)/ ||
+          line ~ /(^|[^[:alnum:]_.\/-])failed([^[:alnum:]_.\/-]|[.]([[:space:]]|$)|$)/) failed = 1
+      if (line ~ /^oracle home[[:space:]]*:[[:space:]]*\/[^[:space:]]/) homes++
+      if ($0 ~ /^[[:space:]]*Patch[[:space:]]+[0-9]+[[:space:]]*:[[:space:]]*applied([[:space:]]|$)/) patches++
+      if (line == "there are no interim patches installed in this oracle home.") no_patches++
+      if (line ~ /^interim patches[[:space:]]*\([0-9]+\)[[:space:]]*:$/) {
+        sections++
+        sub(/^[^(]*\(/, "", line)
+        declared = line + 0
+      }
+    }
+    END {
+      complete = (sections == 1 && patches == declared && (!no_patches || declared == 0)) ||
+                 (!sections && no_patches == 1 && !patches)
+      exit !(homes == 1 && complete && !failed && successes == 1 && last == "opatch succeeded.")
+    }
+  ' <"$file"
+}
+
 inventory_contains_patch() {
   local inventory=$1 patch_id=$2
   [[ "$patch_id" =~ ^[0-9]+$ ]] || return 1
@@ -2068,7 +2101,7 @@ perform_preapply_recheck() {
   if [[ ${OPG_TEST_MODE:-0} != 1 ]] && ! grep -Eq '19[.]' "${RUN_DIR}/preapply_oracle_version.txt"; then preapply_add BLOCKED ORACLE_VERSION_CHANGED "Oracle-versie is niet langer aantoonbaar 19c." "${RUN_DIR}/preapply_oracle_version.txt"; fi
 
   opg_run_capture preapply_lsinventory "${RUN_DIR}/preapply_inventory.txt" "$TARGET_ORACLE_HOME/OPatch/opatch" lsinventory -detail; rc=$?
-  if (( rc != 0 )) || ! opg_verify_command_success_text "${RUN_DIR}/preapply_inventory.txt"; then
+  if (( rc != 0 )) || ! verify_opatch_inventory "${RUN_DIR}/preapply_inventory.txt"; then
     preapply_add BLOCKED INVENTORY_RECHECK_FAILED "Inventorycontrole faalt direct vóór apply." "${RUN_DIR}/preapply_inventory.txt"
   elif inventory_contains_patch "${RUN_DIR}/preapply_inventory.txt" "$DB_PATCH" ||
        inventory_contains_patch "${RUN_DIR}/preapply_inventory.txt" "$OJVM_PATCH"; then
@@ -2246,7 +2279,7 @@ validate_active_opatch_after_upgrade() {
   [[ "$uid" == "$(opatch_upgrade_metadata_value old_uid)" && "$gid" == "$(opatch_upgrade_metadata_value old_gid)" ]] || return 1
   (( (8#$mode & 0022) == 0 && (8#$mode & 0100) != 0 )) || return 1
   opg_run_capture opatch_upgrade_inventory "${RUN_DIR}/opatch_upgrade_inventory.txt" "$live/opatch" lsinventory -detail || return 1
-  opg_verify_command_success_text "${RUN_DIR}/opatch_upgrade_inventory.txt" || return 1
+  verify_opatch_inventory "${RUN_DIR}/opatch_upgrade_inventory.txt" || return 1
   opg_log INFO "OPATCH_ACTIVE_VALID|version=${active_version}|uid=${uid}|gid=${gid}|mode=${mode}|backup=${TARGET_ORACLE_HOME}/OPatch.before-${RUN_ID}"
 }
 
@@ -2756,7 +2789,7 @@ validate_datapatch_sqlpatch() {
 verify_oem_refresh_patch_status() {
   local inventory="$RUN_DIR/resume_oem_inventory.log" sid sqlpatch_output
   if ! opg_run_capture resume_oem_inventory "$inventory" "$TARGET_ORACLE_HOME/OPatch/opatch" lsinventory -detail ||
-     ! opg_verify_command_success_text "$inventory" ||
+     ! verify_opatch_inventory "$inventory" ||
      ! inventory_contains_patch "$inventory" "$DB_PATCH" || ! inventory_contains_patch "$inventory" "$OJVM_PATCH"; then
     opg_log ERROR 'OEM_REFRESH_RESUME_BLOCKED|check=binary_inventory'
     return 1
