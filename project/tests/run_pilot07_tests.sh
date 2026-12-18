@@ -10,6 +10,8 @@ BUILDER=${ROOT}/oem-tasks/opg_build_artifact_manifest.py
 BASE=/tmp/opg-media-stage-tests.$$
 RUNTIME=${BASE}.runtime
 mkdir -p "$RUNTIME"; cp "$SOURCE_HELPER" "$RUNTIME/opg_media_stage_root.sh"; cp "$SOURCE_HELPER_ENGINE" "$RUNTIME/opg_media_stage_root.py"; chmod 0755 "$RUNTIME" "$RUNTIME/opg_media_stage_root.sh" "$RUNTIME/opg_media_stage_root.py"
+cp "$ROOT/oem-tasks/opg_manifest_contracts.py" "$RUNTIME/opg_manifest_contracts.py"
+chmod 0755 "$RUNTIME/opg_manifest_contracts.py"
 HELPER=$RUNTIME/opg_media_stage_root.sh
 HELPER_ENGINE=$RUNTIME/opg_media_stage_root.py
 PASS=0 FAIL=0

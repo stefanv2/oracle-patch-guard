@@ -29,6 +29,9 @@ while :; do
 done
 
 case "${1:-}:$#" in
+  stage-mrp-artifact:3|verify-mrp-stage:3)
+    [[ "$2" =~ ^[A-Z][A-Z0-9_-]{2,31}$ && "$3" =~ ^[0-9a-f]{64}$ ]] || fail 'ongeldige MRP cycle/hash'
+    ;;
   stage-active-cycle:1) ;;
   verify-active-stage:2|validate-completion:2|purge-run:2|verify-purged-run:2) ;;
   *) fail 'onbekende of onveilig begrensde media-actie' ;;

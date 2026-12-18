@@ -84,7 +84,7 @@ for name in patchGD_guard.conf approval_public.pem oracle_home_rebuild.md; do
     || fail 20 "unsafe installed artifact: $target; rerun bootstrap"
   cmp -s "$CONFIG_SRC/$name" "$target" || fail 20 "central/local artifact differs: $name; rerun bootstrap"
 done
-for target in "$CONTEXT_HELPER" "$MEDIA_HELPER" "$MEDIA_ENGINE"; do
+for target in "$CONTEXT_HELPER" "$MEDIA_HELPER" "$MEDIA_ENGINE" "${MEDIA_ENGINE%/*}/opg_manifest_contracts.py"; do
   [[ -f "$target" && ! -L "$target" && $(stat -c '%U:%G:%a' "$target") == root:root:755 ]] \
     || fail 20 "unsafe installed helper: $target; rerun bootstrap"
   cmp -s "$BASE/current/oem-tasks/${target##*/}" "$target" || fail 20 "helper release differs; rerun bootstrap"

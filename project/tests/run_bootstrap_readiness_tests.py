@@ -13,6 +13,9 @@ import sys
 import zipfile
 
 base, repository = map(Path, sys.argv[1:])
+companion = base / "usr/local/libexec/opg_manifest_contracts.py"
+assert companion.read_bytes() == (repository / "oem-tasks/opg_manifest_contracts.py").read_bytes()
+assert companion.stat().st_uid == 0 and companion.stat().st_mode & 0o777 == 0o755
 config = base / "etc/oracle-patch-guard/patchGD_guard.conf"
 values = dict(line.split("=", 1) for line in config.read_text().splitlines()
               if line and not line.startswith("#"))

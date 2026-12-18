@@ -418,3 +418,12 @@ Leg naast de tabel vast:
   ondertekenen en activeren;
 - [STAGE_CLEANUP.md](STAGE_CLEANUP.md) — automatische cleanup, statussen en
   veilige retry.
+
+## OPG-MRP-03 stagingreview
+
+Voeg `python3 -B project/tests/run_mrp_staging_tests.py` toe aan de 21 suites
+uit OPG-MRP-02. De bestaande 1.250 tests blijven regressiebaseline; de nieuwe
+Windows-resultaten vervangen geen Linux-validatie. Zie
+[OPG-MRP-03 validatie en open acceptatiepunten](docs/OPG_MRP_03_STAGING.md).
+Root/bootstrap- en sudoerschecks blijven afzonderlijke, bevoegde acceptatie;
+AI voert deze niet met rootrechten uit.

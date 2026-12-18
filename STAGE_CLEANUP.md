@@ -55,3 +55,10 @@ Cleanup verwijdert nooit:
 `active_stage` wordt alleen verwijderd wanneer de pointer exact de gepurgde identity bevat. Een pointer naar een andere identity blijft ongewijzigd. Stage-publicatie, APPLY/resume en cleanup coördineren via dezelfde medialock, zodat gebruik en verwijdering niet kunnen racen.
 
 Na purge blijven statusraadpleging en herkenning van een COMPLETE-run gebaseerd op de bewaarde lifecycle- en completion-evidence. Een geldige purge-marker voorkomt dat resume de verwijderde lokale media opnieuw probeert te initialiseren.
+
+## OPG-MRP-03: afzonderlijke kandidaatmedia
+
+De nieuwe `mrp-staged/<cycle>/<artifacthash>/`-boom valt niet onder de hierboven
+beschreven completiongebonden purge van `ready/`. Er is geen automatische
+MRP-cleanup, force-purge of MRP-completionroute. Mislukte incoming-kandidaten
+blijven eveneens behouden. Zie [MRP-staging](docs/OPG_MRP_03_STAGING.md).

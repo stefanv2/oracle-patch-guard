@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import zipfile
+import types
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -113,20 +114,25 @@ def read_stable_bytes(path, maximum):
     return data
 
 
-def copy_once_and_hash(source, target):
+def copy_once_and_hash(source, target, expected_size=None):
     before = source.lstat()
     if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or source.is_symlink():
         die(EXIT_BLOCKED, f"onveilige transportbron: {source}")
     source_fd = os.open(source, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-    target_fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o440)
+    target_fd = None
     h = hashlib.sha256(); total = 0
     try:
         opened = os.fstat(source_fd)
         if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
             die(EXIT_BLOCKED, f"transportbron verwisseld tijdens open: {source}")
+        if expected_size is not None and opened.st_size != expected_size:
+            die(EXIT_BLOCKED, f"transportgrootte wijkt af van artifact-manifest: {source}")
+        target_fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o440)
         while True:
             block = os.read(source_fd, 1024 * 1024)
             if not block: break
+            if expected_size is not None and total + len(block) > expected_size:
+                die(EXIT_BLOCKED, f"transportbron overschrijdt ondertekende grootte: {source}")
             h.update(block); total += len(block)
             view = memoryview(block)
             while view:
@@ -135,7 +141,9 @@ def copy_once_and_hash(source, target):
         os.fsync(target_fd)
         after = os.fstat(source_fd)
     finally:
-        os.close(source_fd); os.close(target_fd)
+        os.close(source_fd)
+        if target_fd is not None:
+            os.close(target_fd)
     fields = ("st_dev", "st_ino", "st_mode", "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")
     if any(getattr(before, f) != getattr(after, f) for f in fields) or total != before.st_size:
         die(EXIT_BLOCKED, f"transportbron wijzigde tijdens copy: {source}")
@@ -1106,7 +1114,244 @@ def verify_purged_run(run_id):
     print(f"PURGED|{run_id}|{binding['cycle']}|{binding['identity']}")
 
 
+def load_contracts():
+    """Load only the adjacent installed source, never CWD/PYTHONPATH or pyc.
+
+    POSIX deployments require root/current-user ownership throughout the chain.
+    A root-owned sticky ancestor is allowed for isolated test installations.
+    Windows offline validation does not establish POSIX deployment permissions.
+    """
+    source = Path(__file__).absolute().parent / 'opg_manifest_contracts.py'
+    for path in [source] + list(source.parents):
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError('contract module path contains symlink')
+        if path != source and not stat.S_ISDIR(info.st_mode):
+            raise ValueError('contract module ancestor is not a directory')
+        if os.name == 'posix':
+            sticky = (os.environ.get('OPG_MEDIA_TEST_MODE') == '1' and path != source and
+                      info.st_uid == 0 and info.st_mode & stat.S_ISVTX)
+            if info.st_uid not in (0, os.geteuid()) or (info.st_mode & 0o022 and not sticky):
+                raise ValueError('untrusted contract module owner/mode')
+    before = source.lstat()
+    if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > 1024 * 1024:
+        raise ValueError('unsafe contract module')
+    fd = os.open(str(source), os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+    with os.fdopen(fd, 'rb') as stream:
+        opened = os.fstat(stream.fileno())
+        code = stream.read(1024 * 1024 + 1)
+        after = os.fstat(stream.fileno())
+    attrs = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_mode', 'st_uid')
+    if os.name == 'posix':
+        attrs += ('st_ctime_ns',)
+    if any(getattr(before, key) != getattr(opened, key) or
+           getattr(opened, key) != getattr(after, key) for key in attrs):
+        raise ValueError('contract module changed while reading')
+    module = types.ModuleType('opg_manifest_contracts')
+    exec(compile(code, str(source), 'exec'), module.__dict__)
+    return module
+
+
+
+def mrp_no_acl(path):
+    """Candidates permit mode bits only, no access/default extended ACLs."""
+    absent = {getattr(errno, 'ENODATA', 61), getattr(errno, 'ENOATTR', 93),
+              getattr(errno, 'ENOTSUP', 95), getattr(errno, 'EOPNOTSUPP', 95)}
+    for name in ('system.posix_acl_access', 'system.posix_acl_default'):
+        try:
+            os.getxattr(str(path), name, follow_symlinks=False)
+        except OSError as exc:
+            if exc.errno in absent: continue
+            die(EXIT_UNKNOWN, 'MRP ACL inspection failed')
+        die(EXIT_BLOCKED, 'extended/default ACL on MRP candidate')
+
+
+def mrp_owner():
+    return os.getuid() if os.environ.get('OPG_MEDIA_TEST_MODE') == '1' else 0
+
+
+def mrp_directory(path, gid, create=False):
+    if create and not path.exists() and not path.is_symlink():
+        path.mkdir(mode=0o750)
+        os.chown(str(path), mrp_owner(), gid)
+        os.chmod(str(path), 0o750)
+    info = path.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or path.is_symlink() or
+            info.st_uid != mrp_owner() or info.st_gid != gid or
+            stat.S_IMODE(info.st_mode) != 0o750):
+        die(EXIT_BLOCKED, 'unsafe MRP parent directory')
+    mrp_no_acl(path)
+
+
+def mrp_permissions(stage, gid, seal=False):
+    for base, dirs, files in os.walk(str(stage), followlinks=False):
+        for path, directory in [(Path(base), True)] + [(Path(base)/n, False) for n in files]:
+            info = path.lstat()
+            if (path.is_symlink() or
+                    (not stat.S_ISDIR(info.st_mode) if directory else
+                     not stat.S_ISREG(info.st_mode) or info.st_nlink != 1)):
+                die(EXIT_BLOCKED, 'unsafe MRP candidate object')
+            mrp_no_acl(path)
+            # Moving between parents requires write access to the moved directory.
+            mode = 0o750 if directory else (0o550 if info.st_mode & 0o111 else 0o440)
+            if seal:
+                os.chown(str(path), mrp_owner(), gid)
+                os.chmod(str(path), mode)
+            elif (info.st_uid != mrp_owner() or info.st_gid != gid or
+                  stat.S_IMODE(info.st_mode) != mode):
+                die(EXIT_BLOCKED, 'MRP candidate ownership/mode mismatch')
+        for name in dirs:
+            if (Path(base)/name).is_symlink(): die(EXIT_BLOCKED, 'MRP directory symlink')
+
+
+def read_mrp_manifest(source, cycle, identity, public_key):
+    raw = read_stable_bytes(source / 'artifact_manifest.json', 1024 * 1024)
+    if hashlib.sha256(raw).hexdigest() != identity:
+        die(EXIT_BLOCKED, 'MRP artifact identity mismatch')
+    signature = read_stable_bytes(source / 'artifact_manifest.sig', 1024 * 1024)
+    # Pin both OpenSSL verification and fingerprint to the same key bytes.
+    validate_public_key(public_key)
+    key_bytes = read_stable_bytes(public_key, 1024 * 1024)
+    with tempfile.TemporaryDirectory(prefix='opg-mrp-key.') as tmp:
+        key_copy = Path(tmp) / 'public.pem'
+        key_copy.write_bytes(key_bytes)
+        os.chmod(str(key_copy), 0o400)
+        verify_signature_bytes(key_copy, signature, raw)
+    contracts = load_contracts()
+    data = contracts.loads(raw)
+    contracts.validate_artifact(data)
+    if data['schema_version'] != 2 or data['patch_mode'] != 'MRP' or data['patch_cycle'] != cycle:
+        die(EXIT_BLOCKED, 'MRP artifact mode/version/cycle mismatch')
+    return data, raw, signature, hashlib.sha256(key_bytes).hexdigest()
+
+
+def verify_mrp_tree(bundle, entries):
+    expected_files, expected_dirs = {}, {''}
+    for name, item in entries.items():
+        relative = name.split('/')[1:]
+        rel = '/'.join(relative)
+        if item['directory']: expected_dirs.add(rel)
+        else: expected_files[rel] = item
+        for end in range(1, len(relative)): expected_dirs.add('/'.join(relative[:end]))
+    actual_files, actual_dirs = set(), {''}
+    if bundle.is_symlink() or not bundle.is_dir(): die(EXIT_BLOCKED, 'missing MRP bundle')
+    for base, dirs, files in os.walk(str(bundle), followlinks=False):
+        for name in dirs:
+            path = Path(base) / name
+            if path.is_symlink(): die(EXIT_BLOCKED, 'symlink in MRP tree')
+            actual_dirs.add(path.relative_to(bundle).as_posix())
+        for name in files:
+            path = Path(base) / name
+            rel = path.relative_to(bundle).as_posix()
+            actual_files.add(rel)
+            item = expected_files.get(rel)
+            if item is None: die(EXIT_BLOCKED, 'unexpected MRP file')
+            digest, size = sha256_file(path)
+            if (digest != item['sha256'] or size != item['size'] or
+                    (os.name == 'posix' and bool(path.stat().st_mode & 0o111) != item['executable'])):
+                die(EXIT_BLOCKED, 'MRP tree differs from verified ZIP')
+    if actual_files != set(expected_files) or actual_dirs != expected_dirs:
+        die(EXIT_BLOCKED, 'MRP tree membership differs from verified ZIP')
+
+
+def mrp_stage_record(data, identity, key_hash, tree_hash):
+    return {'schema_version': 2, 'patch_mode': 'MRP', 'operational': False,
+            'cycle': data['patch_cycle'], 'identity': identity,
+            'artifact_manifest_sha256': identity, 'artifact_signing_key_sha256': key_hash,
+            'zip_sha256': data['artifacts']['mrp']['sha256'],
+            'zip_size': data['artifacts']['mrp']['size'],
+            'mrp_patch_id': data['mrp']['patch_id'], 'binary_patch_ids': data['mrp']['subpatch_ids'],
+            'tree_hash_format': FORMAT, 'mrp_tree_sha256': tree_hash}
+
+
+def verify_mrp_stage(stage, cycle, identity, public_key, gid):
+    mrp_permissions(stage, gid)
+    data, raw, signature, key_hash = read_mrp_manifest(stage, cycle, identity, public_key)
+    expected = data['artifacts']['mrp']
+    archive = stage / 'transport' / expected['filename']
+    if sha256_file(archive) != (expected['sha256'], expected['size']):
+        die(EXIT_BLOCKED, 'MRP ZIP differs from signed artifact')
+    entries = load_contracts().validate_mrp_zip(archive, data)
+    bundle = stage / 'media' / data['mrp']['patch_id']
+    verify_mrp_tree(bundle, entries)
+    if (set(p.name for p in stage.iterdir()) !=
+            {'artifact_manifest.json', 'artifact_manifest.sig', 'stage_manifest.json', 'transport', 'media'} or
+            set(p.name for p in (stage/'transport').iterdir()) != {expected['filename']} or
+            set(p.name for p in (stage/'media').iterdir()) != {data['mrp']['patch_id']}):
+        die(EXIT_BLOCKED, 'unexpected MRP candidate content')
+    record = mrp_stage_record(data, identity, key_hash, tree_hash_v2(bundle))
+    if read_stable_bytes(stage / 'stage_manifest.json', 1024 * 1024) != (json.dumps(record, sort_keys=True) + '\n').encode('utf-8'):
+        die(EXIT_BLOCKED, 'MRP stage binding mismatch')
+    # Recheck archive after reading and comparing all entries.
+    if sha256_file(archive) != (expected['sha256'], expected['size']):
+        die(EXIT_BLOCKED, 'MRP ZIP changed during verification')
+    return record
+
+
+def stage_mrp_candidate(central, local, cycle, identity, public_key, gid, final):
+    if final.exists() or final.is_symlink():
+        return verify_mrp_stage(final, cycle, identity, public_key, gid)
+    source = central / 'mrp-candidates' / cycle / identity
+    # Reject symlink components; central bytes remain untrusted until signature/hash verification.
+    for parent in [source] + list(source.parents):
+        if parent.is_symlink() or not parent.is_dir(): die(EXIT_BLOCKED, 'unsafe MRP source directory')
+    data, raw, signature, key_hash = read_mrp_manifest(source, cycle, identity, public_key)
+    expected = data['artifacts']['mrp']
+    mrp_directory(local / 'incoming', gid, create=True)
+    if shutil.disk_usage(str(local)).free < expected['size'] + 64 * 1024 * 1024:
+        die(EXIT_BLOCKED, 'insufficient space for MRP ZIP')
+    incoming = Path(tempfile.mkdtemp(prefix='mrp.' + cycle + '.' + identity + '.', dir=str(local/'incoming')))
+    # No error cleanup: preserve incoming bytes as diagnostic evidence.
+    (incoming/'artifact_manifest.json').write_bytes(raw)
+    (incoming/'artifact_manifest.sig').write_bytes(signature)
+    (incoming/'transport').mkdir()
+    archive = incoming/'transport'/expected['filename']
+    copied = copy_once_and_hash(source/expected['filename'], archive, expected_size=expected['size'])
+    if copied != (expected['sha256'], expected['size']):
+        die(EXIT_BLOCKED, 'MRP transport differs from signed artifact')
+    if sha256_file(archive) != (expected['sha256'], expected['size']):
+        die(EXIT_BLOCKED, 'MRP local copy differs from signed artifact')
+    # Cheap header accounting before streaming/decompressing content.
+    _, unpacked = inspect_zip(archive, data['mrp']['patch_id'])
+    with zipfile.ZipFile(str(archive)) as z:
+        inode_count = sum(len(i.filename.split('/')) for i in z.infolist()) + 16
+    if shutil.disk_usage(str(local)).free < unpacked + unpacked//10 + 64*1024*1024:
+        die(EXIT_BLOCKED, 'insufficient space for MRP extraction')
+    if os.statvfs(str(local)).f_favail < inode_count:
+        die(EXIT_BLOCKED, 'insufficient inodes for MRP extraction')
+    entries = load_contracts().validate_mrp_zip(archive, data)
+    bundle = safe_extract(archive, incoming/'media', data['mrp']['patch_id'])
+    verify_mrp_tree(bundle, entries)
+    record = mrp_stage_record(data, identity, key_hash, tree_hash_v2(bundle))
+    (incoming/'stage_manifest.json').write_bytes((json.dumps(record, sort_keys=True) + '\n').encode('utf-8'))
+    mrp_permissions(incoming, gid, seal=True)
+    record = verify_mrp_stage(incoming, cycle, identity, public_key, gid)
+    os.rename(str(incoming), str(final))
+    return record
+
+
+def mrp_action(action, cycle, identity):
+    if os.geteuid() != 0 and os.environ.get('OPG_MEDIA_TEST_MODE') != '1':
+        die(EXIT_UNKNOWN, 'MRP helper requires privileged launcher')
+    central, _, local, public_key, gid = roots()
+    with media_lock(local, gid, action == 'stage-mrp-artifact', wait=False):
+        for directory in (local/'mrp-staged', local/'mrp-staged'/cycle):
+            mrp_directory(directory, gid, create=action == 'stage-mrp-artifact')
+        final = local/'mrp-staged'/cycle/identity
+        if action == 'stage-mrp-artifact':
+            record = stage_mrp_candidate(central, local, cycle, identity, public_key, gid, final)
+        else:
+            record = verify_mrp_stage(final, cycle, identity, public_key, gid)
+        print('MRP_MEDIA_STAGED|' + json.dumps(record, sort_keys=True, separators=(',', ':')))
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] in ('stage-mrp-artifact', 'verify-mrp-stage'):
+        if (len(sys.argv) != 4 or not re.fullmatch(r'[A-Z][A-Z0-9_-]{2,31}', sys.argv[2]) or
+                not SAFE_HASH.fullmatch(sys.argv[3])):
+            die(70, 'MRP action requires CYCLE and lowercase artifact SHA256')
+        mrp_action(sys.argv[1], sys.argv[2], sys.argv[3])
+        return
     if len(sys.argv) not in (2, 3):
         die(70, "gebruik: opg_media_stage_root.sh {stage-active-cycle|verify-active-stage CYCLE|validate-completion RUN_ID|purge-run RUN_ID|verify-purged-run RUN_ID}")
     action = sys.argv[1]

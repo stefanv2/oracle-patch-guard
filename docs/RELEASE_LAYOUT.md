@@ -90,3 +90,11 @@ Zie het volledige [fresh-host contract](../OEM_WRAPPER_GUIDE.md#fresh-host-insta
 De meegeleverde
 privileged helpers komen uit dezelfde actieve release onder
 `current/oem-tasks`. Bootstrap verandert de patch- of lifecyclelogica niet.
+
+## OPG-MRP-03 kandidaatstaging
+
+De release bevat ook `oem-tasks/opg_manifest_contracts.py`. Bootstrap installeert
+deze companion als root:root 0755 naast de lokale mediahelper in libexec;
+prepare-host controleert dezelfde releasebytes. Kandidaatmedia staan buiten
+de release in `LOCAL_STAGE_ROOT/mrp-staged/<cycle>/<artifacthash>/`, zonder
+actieve pointer. Zie [MRP-staging](OPG_MRP_03_STAGING.md) voor rechten en validatie.

@@ -370,3 +370,61 @@ def parse_opatch_report(report, exit_code, expected_subpatch_ids, inventory_patc
     except (ValueError, TypeError, UnicodeError):
         pass
     return result
+
+
+def validate_mrp_zip(path, data):
+    """Return every canonical ZIP entry and its verified bytes digest.
+
+    No extraction or commands. The caller must bind the ZIP bytes to the signed
+    artifact. Identical grammar is used by the offline builder and staging.
+    """
+    import stat
+    import zipfile
+    bundle = data['mrp']['patch_id']
+    expected = set(data['mrp']['subpatch_ids'])
+    entries, found, populated = {}, set(), set()
+    with zipfile.ZipFile(str(path)) as archive:
+        for item in archive.infolist():
+            name = item.filename
+            parts = name.rstrip('/').split('/')
+            mode = item.external_attr >> 16
+            kind = stat.S_IFMT(mode)
+            directory = name.endswith('/')
+            require(name and not name.startswith('/') and '\\' not in name and
+                    ':' not in name and not any(ord(c) < 32 or ord(c) == 127 for c in name) and
+                    all(p not in ('', '.', '..') for p in parts) and
+                    parts[0] == bundle and not item.flag_bits & 1 and
+                    kind in (0, stat.S_IFREG, stat.S_IFDIR), 'unsafe or unexpected MRP ZIP entry')
+            require(not name.endswith('//') and
+                    (kind != stat.S_IFDIR or directory) and
+                    (kind != stat.S_IFREG or not directory), 'inconsistent ZIP entry type')
+            canonical = '/'.join(parts)
+            require(canonical not in entries, 'duplicate ZIP entry')
+            if len(parts) == 1:
+                require(directory, 'bundle must be directory')
+            elif re.fullmatch(r'[0-9]+', parts[1]):
+                require(parts[1] in expected, 'unexpected MRP subpatch')
+                found.add(parts[1])
+                require(len(parts) > 2 or directory, 'subpatch must be directory')
+                if len(parts) > 2 and not directory: populated.add(parts[1])
+            # Non-numeric companion entries inside the bundle are retained and
+            # hashed, but never used as patch metadata or SQL classification.
+            h = hashlib.sha256()
+            size = 0
+            if not directory:
+                with archive.open(item) as stream:
+                    for block in iter(lambda: stream.read(1024 * 1024), b''):
+                        h.update(block)
+                        size += len(block)
+                require(size == item.file_size, 'ZIP entry size mismatch')
+            else:
+                require(item.file_size == 0, 'directory ZIP entry has payload')
+            entries[canonical] = {'directory': directory, 'size': size,
+                                  'sha256': h.hexdigest(), 'executable': bool(mode & 0o111)}
+        for name in entries:
+            parts = name.split('/')
+            for end in range(1, len(parts)):
+                parent = '/'.join(parts[:end])
+                require(parent not in entries or entries[parent]['directory'], 'ZIP file/directory collision')
+        require(found == expected and populated == expected, 'MRP ZIP subpatch set differs from contract')
+    return entries

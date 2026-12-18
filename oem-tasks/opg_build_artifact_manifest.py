@@ -90,25 +90,7 @@ def build_mrp(args, parser):
         raise ValueError('MRP media differs from reviewed contract')
     # Inspect only; never extract or invoke OPatch. Metadata remains reviewed
     # input, not something inferred from an empty datapatch queue or ZIP names.
-    with zipfile.ZipFile(str(args.mrp_zip)) as archive:
-        seen, found = set(), set()
-        bundle = data['mrp']['patch_id']
-        for entry in archive.infolist():
-            name = entry.filename
-            parts = name.rstrip('/').split('/')
-            mode = entry.external_attr >> 16
-            if (name in seen or name.startswith('/') or '\\' in name or
-                    any(part in ('', '.', '..') for part in parts) or
-                    parts[0] != bundle or entry.flag_bits & 1 or
-                    stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR)):
-                raise ValueError('unsafe or unexpected MRP ZIP entry')
-            seen.add(name)
-            if len(parts) > 1 and re.fullmatch(r'[0-9]+', parts[1]):
-                found.add(parts[1])
-        if found != set(data['mrp']['subpatch_ids']):
-            raise ValueError('MRP ZIP subpatch set differs from contract')
-        if archive.testzip() is not None:
-            raise ValueError('corrupt MRP ZIP')
+    contracts.validate_mrp_zip(args.mrp_zip, data)
     if digest(args.mrp_zip) != {key: item[key] for key in ('filename', 'size', 'sha256')}:
         raise ValueError('MRP media changed during validation')
     return data

@@ -88,7 +88,7 @@ grep -q '/usr/local/sbin/opg_media_stage_root.sh purge-run [*]' "$SUDOERS_TARGET
 record 'eerste bootstrap installeert meegeleverde sudoers inclusief publish-completion' 0 "$rc"
 
 fresh_rc=0
-for installed in "$BASE/usr/local/sbin/opg_context_root.sh" "$BASE/usr/local/sbin/opg_media_stage_root.sh" "$BASE/usr/local/libexec/opg_media_stage_root.py"; do
+for installed in "$BASE/usr/local/sbin/opg_context_root.sh" "$BASE/usr/local/sbin/opg_media_stage_root.sh" "$BASE/usr/local/libexec/opg_media_stage_root.py" "$BASE/usr/local/libexec/opg_manifest_contracts.py"; do
   [[ -f "$installed" && ! -L "$installed" && $(stat -c '%U:%G:%a' "$installed") == root:root:755 ]] || fresh_rc=99
 done
 [[ -d "$BASE/u01/stage" && $(stat -c '%U:%G:%a' "$BASE/u01/stage") == root:root:755 ]] || fresh_rc=98

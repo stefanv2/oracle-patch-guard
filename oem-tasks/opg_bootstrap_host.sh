@@ -45,6 +45,8 @@ fi
 SRC_CONTEXT="$BASE/oem-tasks/opg_context_root.sh"
 SRC_MEDIA_SH="$BASE/oem-tasks/opg_media_stage_root.sh"
 SRC_MEDIA_PY="$BASE/oem-tasks/opg_media_stage_root.py"
+SRC_CONTRACTS="$BASE/oem-tasks/opg_manifest_contracts.py"
+DST_CONTRACTS="${DST_MEDIA_PY%/*}/opg_manifest_contracts.py"
 SRC_SUDOERS="$BASE/config/examples/oracle-patch-guard-context.sudoers"
 SUDOERS_DIR=${SUDOERS_DST%/*}
 CONFIG_DIR=${CONFIG_DST%/*}
@@ -201,7 +203,7 @@ log "START|host=$(hostname -f 2>/dev/null || hostname)"
 # Validate source files
 # ---------------------------------------------------------------------------
 
-for src in "$SRC_CONTEXT" "$SRC_MEDIA_SH" "$SRC_MEDIA_PY" "$SRC_SUDOERS" "$SRC_CONFIG" "$SRC_KEY" "$SRC_PROCEDURE"; do
+for src in "$SRC_CONTEXT" "$SRC_MEDIA_SH" "$SRC_MEDIA_PY" "$SRC_CONTRACTS" "$SRC_SUDOERS" "$SRC_CONFIG" "$SRC_KEY" "$SRC_PROCEDURE"; do
     [[ -f "$src" ]] || fail "bronbestand ontbreekt: $src"
     [[ ! -L "$src" ]] || fail "bronbestand is een symlink: $src"
     [[ -r "$src" && -s "$src" ]] || fail "bronbestand is leeg of onleesbaar: $src"
@@ -210,7 +212,7 @@ for src in "$SRC_CONTEXT" "$SRC_MEDIA_SH" "$SRC_MEDIA_PY" "$SRC_SUDOERS" "$SRC_C
 done
 # Freeze the incoming bundle before validation; activation uses these same bytes.
 SOURCE_STAGE=$(mktemp -d /tmp/opg-bootstrap-source.tmp.XXXXXX) || fail "staging mislukt"
-for source_var in SRC_CONTEXT SRC_MEDIA_SH SRC_MEDIA_PY SRC_SUDOERS SRC_CONFIG SRC_KEY SRC_PROCEDURE; do
+for source_var in SRC_CONTEXT SRC_MEDIA_SH SRC_MEDIA_PY SRC_CONTRACTS SRC_SUDOERS SRC_CONFIG SRC_KEY SRC_PROCEDURE; do
     src=${!source_var}
     install -o root -g root -m 0600 "$src" "$SOURCE_STAGE/$source_var" || fail "bronstaging mislukt"
     printf -v "$source_var" '%s' "$SOURCE_STAGE/$source_var"
@@ -220,6 +222,8 @@ for src in "$SRC_CONTEXT" "$SRC_MEDIA_SH"; do
 done
 /usr/bin/python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$SRC_MEDIA_PY" \
     || fail "media-helper Python-syntax ongeldig"
+/usr/bin/python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$SRC_CONTRACTS" \
+    || fail "contract module syntax invalid"
 for src in "$SRC_KEY" "$SRC_PROCEDURE"; do
     [[ -r "$src" && -s "$src" ]] || fail "centraal artifact is leeg of onleesbaar: $src"
     mode=$(stat -c '%a' "$src") || fail "artifact-mode onleesbaar: $src"
@@ -293,6 +297,7 @@ for spec in "$LOG_ROOT|${RUN_USER}:${STAGE_GROUP}:750" \
             "$STAGE_ROOT/purging|root:${STAGE_GROUP}:750" \
             "$STAGE_ROOT/incoming|root:${STAGE_GROUP}:750" \
             "$STAGE_ROOT/ready|root:${STAGE_GROUP}:750" \
+            "$STAGE_ROOT/mrp-staged|root:${STAGE_GROUP}:750" \
             "$CONTEXT_ROOT|root:${STAGE_GROUP}:750" \
             "$CONTEXT_ROOT/stage-cleanup|root:${STAGE_GROUP}:750"; do
     validate_existing_directory "${spec%%|*}" "${spec#*|}"
@@ -301,6 +306,7 @@ done
 for spec in "$DST_CONTEXT|root:${PRIVILEGED_GROUP}:755" \
             "$DST_MEDIA_SH|root:${PRIVILEGED_GROUP}:755" \
             "$DST_MEDIA_PY|root:${PRIVILEGED_GROUP}:755" \
+            "$DST_CONTRACTS|root:${PRIVILEGED_GROUP}:755" \
             "$SUDOERS_DST|root:root:440" "$CONFIG_DST|root:${CONFIG_GROUP}:640" \
             "$KEY_DST|root:${CONFIG_GROUP}:640" "$PROCEDURE_DST|root:${CONFIG_GROUP}:640" \
             "$STAGE_ROOT/.locks/media-stage.lock|root:${STAGE_GROUP}:640"; do
@@ -377,6 +383,7 @@ install_if_changed() {
 install_if_changed "$SRC_CONTEXT" "$DST_CONTEXT"
 install_if_changed "$SRC_MEDIA_SH" "$DST_MEDIA_SH"
 install_if_changed "$SRC_MEDIA_PY" "$DST_MEDIA_PY"
+install_if_changed "$SRC_CONTRACTS" "$DST_CONTRACTS"
 
 # ---------------------------------------------------------------------------
 # Verify installed helper hashes
@@ -403,6 +410,7 @@ verify_hash() {
 verify_hash "$SRC_CONTEXT" "$DST_CONTEXT"
 verify_hash "$SRC_MEDIA_SH" "$DST_MEDIA_SH"
 verify_hash "$SRC_MEDIA_PY" "$DST_MEDIA_PY"
+verify_hash "$SRC_CONTRACTS" "$DST_CONTRACTS"
 
 # ---------------------------------------------------------------------------
 # Validate and atomically install the supplied sudoers policy
@@ -576,7 +584,7 @@ log "STAGE_ROOT_OK|$STAGE_ROOT|owner=root|group=${STAGE_GROUP}|mode=750"
 # Stage coordination and cleanup evidence
 # ---------------------------------------------------------------------------
 
-for managed_dir in "$STAGE_ROOT/.locks" "$STAGE_ROOT/purging" "$STAGE_ROOT/incoming" "$STAGE_ROOT/ready"; do
+for managed_dir in "$STAGE_ROOT/.locks" "$STAGE_ROOT/purging" "$STAGE_ROOT/incoming" "$STAGE_ROOT/ready" "$STAGE_ROOT/mrp-staged"; do
     if [[ -e "$managed_dir" || -L "$managed_dir" ]]; then
         [[ -d "$managed_dir" && ! -L "$managed_dir" ]] || fail "stage-beheerdirectory is onveilig: $managed_dir"
     fi
@@ -616,7 +624,7 @@ install_runtime_config
 # Final verification
 # ---------------------------------------------------------------------------
 
-for dst in "$DST_CONTEXT" "$DST_MEDIA_SH" "$DST_MEDIA_PY"; do
+for dst in "$DST_CONTEXT" "$DST_MEDIA_SH" "$DST_MEDIA_PY" "$DST_CONTRACTS"; do
     identity=$(stat -c '%U:%G:%a' "$dst") \
         || fail "final stat mislukt: $dst"
 

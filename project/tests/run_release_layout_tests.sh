@@ -28,7 +28,8 @@ for helper in \
   opg_create_window.sh \
   opg_assess_task.sh \
   opg_stage_approval.sh \
-  opg_blackout.py
+  opg_blackout.py \
+  opg_manifest_contracts.py
 do
   [[ -f "$OEM_SOURCE/$helper" && ! -L "$OEM_SOURCE/$helper" ]] || rc=1
 done
@@ -70,7 +71,7 @@ record 'offline MRP-contracten en expliciete builder-companion zijn aanwezig' "$
 
 python3 "$ROOT/project/tests/check_python36_compat.py" \
   "$OEM_SOURCE/opg_manifest_contracts.py" "$OEM_SOURCE/opg_build_artifact_manifest.py" \
-  "$ROOT/signer/opg_prepare_cycle.py"
+  "$ROOT/signer/opg_prepare_cycle.py" "$OEM_SOURCE/opg_media_stage_root.py"
 record 'offline contractlaag behoudt Python 3.6 syntax en APIs' "$?"
 
 printf '\nRelease-layout results: %d passed, %d failed\n' "$passed" "$failed"

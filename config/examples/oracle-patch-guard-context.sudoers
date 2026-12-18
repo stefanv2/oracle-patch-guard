@@ -9,3 +9,9 @@ oracle ALL=(root) NOPASSWD: OPG_CONTEXT
 Cmnd_Alias OPG_MEDIA_STAGE = /usr/local/sbin/opg_media_stage_root.sh stage-active-cycle, \
                             /usr/local/sbin/opg_media_stage_root.sh purge-run *
 oracle ALL=(root) NOPASSWD: OPG_MEDIA_STAGE
+
+# Argument count and full cycle/hash grammar are enforced by the fixed root-owned
+# launcher AND Python dispatcher. Wildcards grant no arbitrary paths or commands.
+Cmnd_Alias OPG_MRP_STAGE = /usr/local/sbin/opg_media_stage_root.sh stage-mrp-artifact *, \
+                          /usr/local/sbin/opg_media_stage_root.sh verify-mrp-stage *
+oracle ALL=(root) NOPASSWD: OPG_MRP_STAGE

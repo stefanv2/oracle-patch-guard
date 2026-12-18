@@ -82,6 +82,17 @@ class BuilderTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b'evidence byte hash mismatch', result.stderr)
 
+    def test_shared_zip_validator_rejects_unpopulated_subpatch(self):
+        # Directory names alone are not usable staged patch media.
+        with zipfile.ZipFile(str(self.zip), 'w') as archive:
+            for patch in self.data['mrp']['subpatch_ids']:
+                archive.writestr(self.data['mrp']['patch_id'] + '/' + patch + '/', b'')
+        item = self.data['artifacts']['mrp']
+        item['size'] = self.zip.stat().st_size
+        item['sha256'] = hashlib.sha256(self.zip.read_bytes()).hexdigest()
+        self.save()
+        self.assertNotEqual(self.command().returncode, 0)
+
     def test_missing_companion_fails_without_fallback(self):
         self.assertEqual(self.command().returncode, 0)
         (self.install / MODULE.name).unlink()
